@@ -823,9 +823,6 @@ powershell -File test\test_deploy_install.ps1
 # 对话速度显示（需先启动 fake_ollama.py；会打开临时窗口）
 powershell -File test\test_tps.ps1
 
-# 历史对话保存/重载（需先启动 fake_ollama.py；会打开临时窗口）
-powershell -File test\test_history.ps1
-
 # 左侧历史侧边栏展开/收起动画（需先启动 fake_ollama.py）
 powershell -File test\test_sidebar.ps1
 ```

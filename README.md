@@ -84,17 +84,13 @@
 
 ## 界面预览
 
-部署页（卡片式布局、自绘标签页/按钮/进度条）：
-
-![部署页](docs/ui-deploy.png)
-
-对话页（气泡、角色行、思考过程）：
-
-![对话页](docs/ui-chat.png)
-
-错误提示（服务未启动时）：
-
-![错误提示](docs/ui-chat-error.png)
+<table>
+  <tr>
+    <td align="center"><img src="docs/ui-deploy.png" width="280" alt="部署页"></td>
+    <td align="center"><img src="docs/ui-chat.png" width="280" alt="对话页"></td>
+    <td align="center"><img src="docs/ui-chat-error.png" width="280" alt="错误提示"></td>
+  </tr>
+</table>
 
 ---
 

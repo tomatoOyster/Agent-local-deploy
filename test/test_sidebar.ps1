@@ -25,7 +25,7 @@ public class SB {
 $dir='D:\dsh-tmp\sidebar-test'
 Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $dir | Out-Null
-Copy-Item 'C:\Users\1\Desktop\cpp\浣熊deepseek\cpp\bin\DeepSeekLocal.exe' "$dir\app.exe"
+Copy-Item 'C:\Users\1\Desktop\cpp\浣熊deepseek\cpp\bin\AgentLocalDeploy.exe' "$dir\app.exe"
 $cfg="{`n  `"model`": `"deepseek-r1:1.5b`",`n  `"show_thinking`": true,`n  `"save_history`": true`n}"
 [System.IO.File]::WriteAllText("$dir\config.json",$cfg,(New-Object System.Text.UTF8Encoding($false)))
 
@@ -34,7 +34,7 @@ function FindMain($procId){
   $cb=[SB+EnumProc]{ param($w,$l)
     $pid2=0; [SB]::GetWindowThreadProcessId($w,[ref]$pid2)|Out-Null
     $cls=New-Object System.Text.StringBuilder 128; [SB]::GetClassName($w,$cls,128)|Out-Null
-    if($pid2 -eq $procId -and $cls.ToString() -eq 'DeepSeekLocalMain'){ $script:main=$w; return $false }
+    if($pid2 -eq $procId -and $cls.ToString() -eq 'AgentLocalDeployMain'){ $script:main=$w; return $false }
     return $true }
   [SB]::EnumWindows($cb,[IntPtr]::Zero)|Out-Null
   return $script:main

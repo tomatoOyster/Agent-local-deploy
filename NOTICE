@@ -1,7 +1,9 @@
-DeepSeek 本地一键部署（DeepSeekLocalDeploy）
-Copyright (c) 2026 aywq / HFSDR.CN
+Agent-local-deploy（AgentLocalDeploy）
+Copyright (c) 2026 Raccoon
+实际开发与维护：HFSDRCN BA3RZL
+联系邮箱：yywxdm@outlook.com、3482490231@qq.com
 
-源代码：https://github.com/tomatoOyster/deepseek-local-deploy
+源代码：https://github.com/tomatoOyster/Agent-local-deploy
 
 许可：Creative Commons Attribution-NonCommercial 4.0 International
 （CC BY-NC 4.0），完整法律条款见 LICENSE 文件。
@@ -13,7 +15,7 @@ Copyright (c) 2026 aywq / HFSDR.CN
 
 但必须遵守：
 
-- 署名：注明作者 aywq / HFSDR.CN 与来源，并说明是否做了修改
+- 署名：注明作者 Raccoon 与来源，并说明是否做了修改
 - 非商业：不得将本作品用于主要目的为商业利益或金钱报酬的用途
 - 不得增加额外限制：不得对本作品施加法律条款或技术措施，限制他人行使许可权利
 

@@ -9,7 +9,7 @@
 - [HFSDRCN项目组官网](https://hfsdr.cn)
 
 
-# DeepSeek 本地一键部署 · C++/Win32 版
+# Agent-local-deploy · C++/Win32 版
 
 ![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)
 
@@ -20,7 +20,7 @@
 不依赖任何第三方头文件或库，只使用 Windows 自带组件：
 `user32` / `gdi32` / `comctl32` / `winhttp` / `advapi32` / `shell32` / `ws2_32`。
 
-- 程序：`DeepSeek本地部署.exe`（约 3.5MB，x64，静态链接）
+- 程序：`Agent-local-deploy.exe`（约 3.5MB，x64，静态链接）
 - 源码：19 个文件、约 5100 行（`src/`）
 - 运行环境：首次部署时按需下载，不随包分发
 - 配置与日志：`config.json`、`deploy.log`，与原 Python 版兼容
@@ -100,15 +100,19 @@
   </tr>
 </table>
 
+历史侧边栏（带展开/收起动画）：
+
+<img src="docs/ui-history.png" width="620" alt="历史侧边栏">
+
 ---
 
 ## 目录结构
 
-发布版只需要 `DeepSeek本地部署.exe`；下面同时包含源码工程。
+发布版只需要 `Agent-local-deploy.exe`；下面同时包含源码工程。
 
 ```
 cpp/
-├─ DeepSeek本地部署.exe    发布版程序（与 config.json 同级运行）
+├─ Agent-local-deploy.exe    发布版程序（与 config.json 同级运行）
 ├─ config.json             模型 / 思考过程等配置
 ├─ README.md               本文件
 ├─ LICENSE                 CC BY-NC 4.0 法律条款
@@ -133,7 +137,7 @@ cpp/
 ├─ docs/                   界面截图
 ├─ test/                   开发用假 Ollama 服务与自动化测试
 └─ bin/                    编译中间产物
-   ├─ DeepSeekLocal.exe
+   ├─ AgentLocalDeploy.exe
    └─ app.res
 ```
 
@@ -180,7 +184,7 @@ cpp/
 
 ### 全新机器
 
-1. 把 `DeepSeek本地部署.exe` 和 `config.json` 放到同一个目录（建议非 C 盘或空间充足的目录）
+1. 把 `Agent-local-deploy.exe` 和 `config.json` 放到同一个目录（建议非 C 盘或空间充足的目录）
 2. 双击运行
 3. 在「部署」页选择模型（推荐 7B；低配选 1.5B）
 4. 点「一键部署」
@@ -248,7 +252,7 @@ be684af9917fa78439d576ee5c7611f38fbee5a641e3d2de0c6ad33009377dbe
 
 ```powershell
 # 用程序自带命令
-.\DeepSeek本地部署.exe --sha256 D:\dsh-tmp\ollama.zip
+.\Agent-local-deploy.exe --sha256 D:\dsh-tmp\ollama.zip
 
 # 或用 PowerShell
 (Get-FileHash D:\dsh-tmp\ollama.zip -Algorithm SHA256).Hash.ToLower()
@@ -338,7 +342,7 @@ be684af9917fa78439d576ee5c7611f38fbee5a641e3d2de0c6ad33009377dbe
 ## 命令行
 
 ```
-DeepSeek本地部署.exe [选项]
+Agent-local-deploy.exe [选项]
 ```
 
 | 参数 | 说明 |
@@ -352,13 +356,13 @@ DeepSeek本地部署.exe [选项]
 
 ```powershell
 # 自检
-.\DeepSeek本地部署.exe --selftest
+.\Agent-local-deploy.exe --selftest
 
 # 用 1.5B 快速验证整条链路
-.\DeepSeek本地部署.exe --deploy deepseek-r1:1.5b
+.\Agent-local-deploy.exe --deploy deepseek-r1:1.5b
 
 # 校验下载包
-.\DeepSeek本地部署.exe --sha256 downloads\ollama.zip
+.\Agent-local-deploy.exe --sha256 downloads\ollama.zip
 ```
 
 自检 JSON 字段：
@@ -406,7 +410,7 @@ DeepSeek本地部署.exe [选项]
 
 ## 数据目录与磁盘占用
 
-程序根目录 = `DeepSeek本地部署.exe` 所在目录。
+程序根目录 = `Agent-local-deploy.exe` 所在目录。
 
 | 路径 | 内容 | 说明 |
 |---|---|---|
@@ -448,8 +452,8 @@ cd cpp
 .\build.ps1 -Dist
 ```
 
-- 产物：`bin\DeepSeekLocal.exe`
-- `-Dist`：额外复制为当前目录的 `DeepSeek本地部署.exe`
+- 产物：`bin\AgentLocalDeploy.exe`
+- `-Dist`：额外复制为当前目录的 `Agent-local-deploy.exe`
 - 脚本内部使用相对路径调用 `windres`/`g++`，规避 MinGW 在中文绝对路径上的问题
 
 ### 编译参数
@@ -608,7 +612,7 @@ SendMessageW(GetAncestor(h, GA_ROOT), msg, w, l);
 
 1. 点击发送（或 Enter）
 2. 若正在生成：按钮此时是「停止」，点击会中断本次生成
-3. 追加用户气泡和 `DeepSeek` 角色行
+3. 追加用户气泡和 `Agent` 角色行
 4. 把用户消息加入上下文（每次发送时裁剪到最近 20 条）
 5. POST `/api/chat`，`stream: true`
 6. 逐行解析 NDJSON：
@@ -710,7 +714,7 @@ num_ctx 4096
 
 ### 2. 「显示思考过程」勾不上
 
-已在 2026-12-04 修复：自绘复选框不再依赖 `BM_SETCHECK/BM_GETCHECK`，改为程序内维护状态。若仍异常，请使用最新 `DeepSeek本地部署.exe`。
+已在 2026-12-04 修复：自绘复选框不再依赖 `BM_SETCHECK/BM_GETCHECK`，改为程序内维护状态。若仍异常，请使用最新 `Agent-local-deploy.exe`。
 
 ### 3. 首次下载很慢
 

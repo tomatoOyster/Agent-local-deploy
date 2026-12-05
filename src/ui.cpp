@@ -21,9 +21,9 @@
 
 namespace {
 
-const wchar_t* kMainClass = L"DeepSeekLocalMain";
-const wchar_t* kPanelClass = L"DeepSeekLocalPanel";
-const wchar_t* kProgressClass = L"DeepSeekLocalProgress";
+const wchar_t* kMainClass = L"AgentLocalDeployMain";
+const wchar_t* kPanelClass = L"AgentLocalDeployPanel";
+const wchar_t* kProgressClass = L"AgentLocalDeployProgress";
 const UINT kTaskMsg = WM_APP + 1;
 const UINT kProgressSet = WM_APP + 20;
 const UINT kProgressMarquee = WM_APP + 21;
@@ -1720,7 +1720,7 @@ void App::RenderHistorySession(const HistorySession& s) {
             rf.color = kMuted;
             rf.bold = true;
             rf.pt = 9;
-            ApplyRich(chat_, L"DeepSeek\n", rf, true, ParaFmt{0, 0, 6, 2});
+            ApplyRich(chat_, L"Agent\n", rf, true, ParaFmt{0, 0, 6, 2});
 
             if (showThinking_ && !m.thinking.empty()) {
                 CharFmt tf;
@@ -1777,7 +1777,7 @@ void App::ChatRole() {
     cf.pt = 9;
     ParaFmt pf{0, 0, 6, 2};
     Post([this, cf, pf] {
-        ApplyRich(chat_, L"DeepSeek\n", cf, true, pf);
+        ApplyRich(chat_, L"Agent\n", cf, true, pf);
         chatAnswerStart_ = GetWindowTextLengthW(chat_);
     });
 }

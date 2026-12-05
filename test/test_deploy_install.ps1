@@ -19,7 +19,7 @@ public class F {
 [F]::SetProcessDPIAware() | Out-Null
 
 $appDir = Split-Path $PSScriptRoot -Parent
-$exe = (Get-ChildItem $appDir -Filter *.exe | Where-Object { $_.Name -notlike 'DeepSeekLocal.exe' } | Select-Object -First 1).FullName
+$exe = (Get-ChildItem $appDir -Filter *.exe | Where-Object { $_.Name -notlike 'AgentLocalDeploy.exe' } | Select-Object -First 1).FullName
 $logPath = Join-Path $appDir 'deploy.log'
 $prevEnv = [Environment]::GetEnvironmentVariable('OLLAMA_MODELS', 'User')
 
@@ -33,7 +33,7 @@ for ($i = 0; $i -lt 40; $i++) {
 
 $p = Start-Process -FilePath $exe -PassThru
 Start-Sleep -Seconds 6
-$h = [F]::FindWindow('DeepSeekLocalMain', [NullString]::Value)
+$h = [F]::FindWindow('AgentLocalDeployMain', [NullString]::Value)
 if ($h -eq [IntPtr]::Zero) { "no window"; Stop-Process -Id $fake.Id -Force; exit 1 }
 [F]::SetForegroundWindow($h) | Out-Null
 Start-Sleep -Milliseconds 400

@@ -29,7 +29,7 @@ namespace fs = std::filesystem;
 
 // ------------------------------------------------------------------ 常量
 
-inline const wchar_t* kAppTitle = L"DeepSeek 本地一键部署";
+inline const wchar_t* kAppTitle = L"Agent-local-deploy";
 inline const wchar_t* kOllamaHost = L"127.0.0.1";
 inline const int kOllamaPort = 11434;
 

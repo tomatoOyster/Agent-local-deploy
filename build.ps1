@@ -1,9 +1,9 @@
-﻿<#
+<#
   构建脚本（MinGW-w64 / MSYS2 g++，无需 CMake）
 
   用法:
-    .\build.ps1              # 只编译到 bin\DeepSeekLocal.exe
-    .\build.ps1 -Dist        # 编译并复制到同级发行目录（DeepSeek本地部署Cpp.exe）
+    .\build.ps1              # 只编译到 bin\AgentLocalDeploy.exe
+    .\build.ps1 -Dist        # 编译并复制到同级发行目录（Agent-local-deploy.exe）
 
   说明: 脚本在工程目录内使用相对路径调用 windres/g++，
         避免 MinGW 工具在含中文的绝对路径上打开文件失败。
@@ -38,17 +38,17 @@ try {
   & $gxx @flags @srcs bin\app.res `
     -static -static-libgcc -static-libstdc++ `
     -lwinhttp -lcomctl32 -lshell32 -ladvapi32 -lws2_32 -lgdi32 -luser32 `
-    -o bin\DeepSeekLocal.exe
+    -o bin\AgentLocalDeploy.exe
   if ($LASTEXITCODE -ne 0) { throw '链接失败' }
 } finally {
   Pop-Location
 }
 
-$exe = Join-Path $root 'bin\DeepSeekLocal.exe'
+$exe = Join-Path $root 'bin\AgentLocalDeploy.exe'
 "OK: $exe"
 
 if ($Dist) {
-  $target = Join-Path $root 'DeepSeek本地部署.exe'
+  $target = Join-Path $root 'Agent-local-deploy.exe'
   Copy-Item $exe $target -Force
   "复制到: $target"
 }

@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(DeepSeekLocal LANGUAGES CXX)
+project(AgentLocalDeploy LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_executable(DeepSeekLocal
+add_executable(AgentLocalDeploy
   src/main.cpp
   src/common.cpp
   src/json.cpp
@@ -19,17 +19,17 @@ add_executable(DeepSeekLocal
   res/app.rc
 )
 
-target_include_directories(DeepSeekLocal PRIVATE src)
-target_compile_definitions(DeepSeekLocal PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_include_directories(AgentLocalDeploy PRIVATE src)
+target_compile_definitions(AgentLocalDeploy PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 
 if(MSVC)
-  target_compile_options(DeepSeekLocal PRIVATE /utf-8 /W4)
+  target_compile_options(AgentLocalDeploy PRIVATE /utf-8 /W4)
 else()
-  target_compile_options(DeepSeekLocal PRIVATE
+  target_compile_options(AgentLocalDeploy PRIVATE
     -municode -Wall -Wextra -Wno-unused-parameter
     -finput-charset=UTF-8 -fexec-charset=UTF-8 -fwide-exec-charset=UTF-16LE)
-  target_link_options(DeepSeekLocal PRIVATE -municode -static -static-libgcc -static-libstdc++)
+  target_link_options(AgentLocalDeploy PRIVATE -municode -static -static-libgcc -static-libstdc++)
 endif()
 
-target_link_libraries(DeepSeekLocal PRIVATE
+target_link_libraries(AgentLocalDeploy PRIVATE
   winhttp comctl32 shell32 advapi32 ws2_32 gdi32 user32)

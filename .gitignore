@@ -8,7 +8,7 @@ selftest.txt
 
 # 构建产物
 /bin/
-/DeepSeek本地部署.exe
+/Agent-local-deploy.exe
 *.o
 *.res
 

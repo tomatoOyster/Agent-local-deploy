@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="DeepSeekLocal" version="1.0.0.0" processorArchitecture="*"/>
-  <description>DeepSeek 本地一键部署</description>
+  <assemblyIdentity type="win32" name="AgentLocalDeploy" version="1.0.0.0" processorArchitecture="*"/>
+  <description>Agent-local-deploy</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls"

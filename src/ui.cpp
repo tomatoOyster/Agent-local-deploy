@@ -1890,21 +1890,22 @@ void App::LayoutChatPage(int w, int h) {
 }
 
 void App::LayoutChatFull(int w, int h) {
+    int margin = S(30);
     int sideW = S(270);
-    SetWindowPos(sidebar_, nullptr, 0, 0, sideW, h, SWP_NOZORDER);
-    SetWindowPos(main_, nullptr, sideW, 0, w - sideW, h, SWP_NOZORDER);
+    SetWindowPos(sidebar_, nullptr, margin, 0, sideW, h, SWP_NOZORDER);
+    SetWindowPos(main_, nullptr, margin + sideW, 0, w - margin - sideW, h, SWP_NOZORDER);
 
-    int mw = w - sideW;
-    int inputW = std::min(mw - S(140), S(1040));
-    if (inputW < S(420)) inputW = std::max(S(300), mw - S(40));
+    int mw = w - margin - sideW;
+    int inputW = mw - S(60);
+    if (inputW < S(420)) inputW = std::max(S(300), mw - S(20));
     int inputH = S(103);
-    int ix = (mw - inputW) / 2;
+    int ix = S(30);
     int iy = h - inputH - S(40);
     inputRect_ = RECT{ix, iy, ix + inputW, iy + inputH};
 
     SetWindowPos(input_, nullptr, ix + S(20), iy + S(12), inputW - S(40), S(40),
                  SWP_NOZORDER);
-    SetWindowPos(chatView_, nullptr, S(24), S(56), mw - S(48),
+    SetWindowPos(chatView_, nullptr, ix, S(56), inputW,
                  std::max(S(120), iy - S(70)), SWP_NOZORDER);
     LayoutChatItems();
 }

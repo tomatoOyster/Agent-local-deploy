@@ -7,6 +7,8 @@ struct Config {
     std::wstring model;
     bool showThinking = false;
     bool saveHistory = true;
+    std::vector<std::wstring> workspaces;
+    std::wstring currentWorkspace;
 };
 
 Config LoadConfig();

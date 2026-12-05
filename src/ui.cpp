@@ -9,6 +9,8 @@
 #include <commctrl.h>
 #include <richedit.h>
 #include <shellapi.h>
+#include <shobjidl.h>
+#include <windowsx.h>
 
 #include <algorithm>
 #include <chrono>
@@ -24,6 +26,8 @@ namespace {
 const wchar_t* kMainClass = L"AgentLocalDeployMain";
 const wchar_t* kPanelClass = L"AgentLocalDeployPanel";
 const wchar_t* kProgressClass = L"AgentLocalDeployProgress";
+const wchar_t* kSidebarClass = L"AgentLocalDeploySidebar";
+const wchar_t* kChatMainClass = L"AgentLocalDeployChatMain";
 const UINT kTaskMsg = WM_APP + 1;
 const UINT kProgressSet = WM_APP + 20;
 const UINT kProgressMarquee = WM_APP + 21;
@@ -31,6 +35,7 @@ const UINT_PTR kSidebarTimer = 1;
 
 
 const wchar_t* kFontFace = L"Microsoft YaHei UI";
+const wchar_t* kInputHint = L"描述你想要构建的内容，/ 调用指令，@ 文件或对话";
 
 // 配色（与 Python 版一致）
 const COLORREF kBg = RGB(0xf1, 0xf3, 0xf6);
@@ -48,6 +53,9 @@ const COLORREF kBadgeBg = RGB(0xee, 0xf3, 0xff);
 const COLORREF kInputBg = RGB(0xfb, 0xfc, 0xfd);
 const COLORREF kTabBg = RGB(0xe6, 0xea, 0xf1);
 const COLORREF kTabFg = RGB(0x77, 0x80, 0x8c);
+const COLORREF kChatBg = RGB(0xfb, 0xfb, 0xfc);
+const COLORREF kSidebarBg = RGB(0xfa, 0xfb, 0xfc);
+const COLORREF kHoverBg = RGB(0xf0, 0xf2, 0xf6);
 const COLORREF kTrough = RGB(0xe7, 0xeb, 0xf2);
 const COLORREF kThink = RGB(0x9a, 0xa2, 0xad);
 const COLORREF kUserBg = RGB(0xee, 0xf4, 0xff);
@@ -537,6 +545,63 @@ HBRUSH Brush(COLORREF c) {
 
 void Fill(HDC dc, const RECT& rc, COLORREF c) { FillRect(dc, &rc, Brush(c)); }
 
+void FillRound(HDC dc, const RECT& rc, int radius, COLORREF c) {
+    HGDIOBJ oldBrush = SelectObject(dc, Brush(c));
+    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, radius * 2, radius * 2);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+}
+
+void StrokeRound(HDC dc, const RECT& rc, int radius, COLORREF c, int width = 1) {
+    HPEN pen = CreatePen(PS_SOLID, width, c);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, radius * 2, radius * 2);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(pen);
+}
+
+void TextLine(HDC dc, const std::wstring& text, RECT rc, HFONT font, COLORREF color,
+              UINT flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE) {
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    HGDIOBJ old = SelectObject(dc, font);
+    DrawTextW(dc, text.c_str(), (int)text.size(), &rc, flags | DT_NOPREFIX);
+    SelectObject(dc, old);
+}
+
+void FolderIcon(HDC dc, int x, int y, COLORREF color) {
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    MoveToEx(dc, x, y + 3, nullptr);
+    LineTo(dc, x + 3, y + 1);
+    LineTo(dc, x + 7, y + 1);
+    LineTo(dc, x + 8, y + 3);
+    LineTo(dc, x + 13, y + 3);
+    LineTo(dc, x + 13, y + 11);
+    LineTo(dc, x, y + 11);
+    LineTo(dc, x, y + 3);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(pen);
+}
+
+void DrawBitmapFit(HDC dc, HBITMAP bmp, int x, int y, int w, int h) {
+    if (!bmp) return;
+    BITMAP bm{};
+    if (!GetObjectW(bmp, sizeof(bm), &bm)) return;
+    HDC mem = CreateCompatibleDC(dc);
+    if (!mem) return;
+    HGDIOBJ old = SelectObject(mem, bmp);
+    SetStretchBltMode(dc, HALFTONE);
+    StretchBlt(dc, x, y, w, h, mem, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+}
+
 LRESULT CALLBACK PanelProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     auto* style = reinterpret_cast<PanelStyle*>(GetWindowLongPtrW(h, GWLP_USERDATA));
     switch (m) {
@@ -659,10 +724,74 @@ LRESULT CALLBACK ProgressProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+struct PromptState {
+    std::wstring* out = nullptr;
+    bool* ok = nullptr;
+    HWND edit = nullptr;
+};
+
+LRESULT CALLBACK PromptProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    auto* st = reinterpret_cast<PromptState*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (m == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        return TRUE;
+    }
+    if (!st) return DefWindowProcW(h, m, w, l);
+    if (m == WM_CREATE) {
+        RECT rc{};
+        GetClientRect(h, &rc);
+        st->edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 20, 20,
+                                   rc.right - 40, 30, h, (HMENU)100, nullptr, nullptr);
+        SendMessageW(st->edit, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        CreateWindowExW(0, L"BUTTON", L"确定",
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, rc.right - 190,
+                        rc.bottom - 48, 80, 30, h, (HMENU)IDOK, nullptr, nullptr);
+        CreateWindowExW(0, L"BUTTON", L"取消",
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, rc.right - 100,
+                        rc.bottom - 48, 80, 30, h, (HMENU)IDCANCEL, nullptr, nullptr);
+        return 0;
+    }
+    if (m == WM_COMMAND) {
+        int id = LOWORD(w);
+        if (id == IDOK) {            int len = GetWindowTextLengthW(st->edit);
+            std::wstring text((size_t)len + 1, L'\0');
+            GetWindowTextW(st->edit, text.data(), len + 1);
+            text.resize((size_t)len);
+            if (st->out) *st->out = text;
+            if (st->ok) *st->ok = true;
+            DestroyWindow(h);
+        } else if (id == IDCANCEL) {
+            DestroyWindow(h);
+        }
+        return 0;
+    }
+    if (m == WM_CLOSE) {
+        DestroyWindow(h);
+        return 0;
+    }
+    if (m == WM_KEYDOWN && w == VK_RETURN) {
+        SendMessageW(h, WM_COMMAND, IDOK, 0);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+struct Workspace {
+    fs::path path;
+    std::wstring name;
+    HistoryStore store;
+    bool missing = false;
+};
+
 class App {
 public:
     explicit App(HINSTANCE inst) : hInst_(inst) {}
-    ~App() = default;
+    ~App() {
+        if (logoSide_) DeleteObject(logoSide_);
+        if (logoMain_) DeleteObject(logoMain_);
+    }
 
     bool Create();
     int Run();
@@ -723,6 +852,33 @@ private:
     void ToggleHistorySidebar(bool open);
     void AnimateSidebar();
     void RefreshHistorySidebar();
+    void BuildChatUi();
+    void LayoutChatFull(int w, int h);
+    void LoadWorkspaces(const Config& cfg);
+    void AddWorkspace();
+    void RemoveWorkspace(size_t index);
+    bool PickFolder(std::wstring& out);
+    HistoryStore* CurrentStore();
+    void RenameConversation(size_t wsIndex, const std::wstring& id);
+    void DeleteConversation(size_t wsIndex, const std::wstring& id);
+    void OnSidebarRightClick(int x, int y);
+    void PromptText(const std::wstring& title, const std::wstring& initial, std::wstring& out,
+                    bool& ok);
+    void PaintSidebar(HDC dc, const RECT& rc);
+    void PaintChatMain(HDC dc, const RECT& rc);
+    void OnSidebarClick(int x, int y);
+    void OnChatMainClick(int x, int y);
+    void ShowWorkspaceMenu(HWND owner, RECT anchor);
+    void ShowModeMenu(HWND owner, RECT anchor);
+    void ShowPermMenu(HWND owner, RECT anchor);
+    void ShowModelMenu(HWND owner, RECT anchor);
+    void UpdateChatEmpty();
+    void ScrollSidebar(int delta);
+    void SetChatModel(const std::wstring& name);
+    std::wstring RelTime(int64_t ts) const;
+    HBITMAP LoadLogo(int width, int height);
+    static LRESULT CALLBACK SidebarProc(HWND h, UINT m, WPARAM w, LPARAM l);
+    static LRESULT CALLBACK ChatMainProc(HWND h, UINT m, WPARAM w, LPARAM l);
     void LoadSession(const std::wstring& id);
     void RenderHistorySession(const HistorySession& s);
     void RenderMarkdown(const std::wstring& text);
@@ -777,6 +933,38 @@ private:
     HWND inputCard_ = nullptr, inputHost_ = nullptr, input_ = nullptr, btnSend_ = nullptr,
          lblHint_ = nullptr;
     HWND chatCard_ = nullptr, chat_ = nullptr;
+
+    // 新版全屏对话界面
+    HWND chatPage_ = nullptr, sidebar_ = nullptr, main_ = nullptr;
+    bool chatMode_ = false;
+    bool chatEmpty_ = true;
+    bool inputPlaceholder_ = true;
+    std::vector<Workspace> workspaces_;
+    std::vector<std::wstring> chatModels_;
+    std::wstring currentWorkspacePath_;
+    int currentWsIndex_ = -1;
+    bool missingWorkspace_ = false;
+    int sidebarScroll_ = 0;
+    int sidebarMaxScroll_ = 0;
+    std::wstring mode_ = L"标准模式";
+    std::wstring permission_ = L"完全权限";
+    RECT inputRect_{};
+    RECT sbNew_{}, sbAutomation_{}, sbAdd_{}, sbSearch_{}, sbSort_{}, sbDeploy_{};
+    RECT cmWorkspace_{}, cmMode_{}, cmPerm_{}, cmModel_{}, cmSend_{}, cmHelp_{}, cmPanel_{};
+    struct SidebarWsHit {
+        RECT rc;
+        std::wstring name;
+        size_t index = 0;
+    };
+    struct SidebarSessHit {
+        RECT rc;
+        std::wstring id;
+        size_t wsIndex = 0;
+    };
+    std::vector<SidebarWsHit> sbWs_;
+    std::vector<SidebarSessHit> sbSess_;
+    HBITMAP logoSide_ = nullptr;
+    HBITMAP logoMain_ = nullptr;
 
     HFONT f16b_ = nullptr, f11b_ = nullptr, f10_ = nullptr, f10b_ = nullptr, f9_ = nullptr,
           f9b_ = nullptr, fMono_ = nullptr;
@@ -1070,24 +1258,260 @@ void App::BuildUi() {
     std::wstring herr;
     if (!history_.Load(&herr) && !herr.empty()) AppendLogFile(L"历史加载失败：" + herr);
 
-    historyPanel_ = MakePanel(pageChat_, kCard, true);
-    histTitle_ = MakeLabel(historyPanel_, L"历史对话", f11b_, kText, kCard);
-    btnHistClose_ = MakeButton(historyPanel_, L"×", false, ID_BTN_HIST_CLOSE, kCard);
-    histList_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
-                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY |
-                                    LBS_NOINTEGRALHEIGHT,
-                                0, 0, 0, 0, historyPanel_, (HMENU)ID_LST_HISTORY, hInst_, nullptr);
-    SendMessageW(histList_, WM_SETFONT, (WPARAM)f10_, TRUE);
-    btnHistOpen_ = MakeButton(historyPanel_, L"打开", true, ID_BTN_HIST_OPEN, kCard);
-    btnHistDelete_ = MakeButton(historyPanel_, L"删除", false, ID_BTN_HIST_DEL, kCard);
-    btnHistClear_ = MakeButton(historyPanel_, L"清空", false, ID_BTN_HIST_CLEAR, kCard);
-    chkHistSave_ = MakeCheckbox(historyPanel_, L"保存历史", ID_CHK_HIST_SAVE, kCard);
-    checked_[chkHistSave_] = saveHistory_;
-    InvalidateRect(chkHistSave_, nullptr, TRUE);
+    BuildChatUi();
+    LoadWorkspaces(cfg);
 
     built_ = true;
     Layout();
     SelectTab(0);
+}
+
+HBITMAP App::LoadLogo(int width, int height) {
+    return (HBITMAP)LoadImageW(hInst_, L"LOGO", IMAGE_BITMAP, width, height, LR_DEFAULTCOLOR);
+}
+
+void App::BuildChatUi() {
+    WNDCLASSEXW sc{};
+    sc.cbSize = sizeof(sc);
+    sc.hInstance = hInst_;
+    sc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    sc.lpfnWndProc = SidebarProc;
+    sc.lpszClassName = kSidebarClass;
+    RegisterClassExW(&sc);
+    sc.lpfnWndProc = ChatMainProc;
+    sc.lpszClassName = kChatMainClass;
+    RegisterClassExW(&sc);
+
+    chatPage_ = MakePanel(hwnd_, kChatBg, false);
+    sidebar_ = CreateWindowExW(0, kSidebarClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                               0, 0, 0, 0, chatPage_, nullptr, hInst_, this);
+    main_ = CreateWindowExW(0, kChatMainClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                            0, 0, 0, 0, chatPage_, nullptr, hInst_, this);
+
+    chat_ = MakeTextArea(main_, L"", true, kCard, 10, kFontFace, kBody);
+    input_ = CreateWindowExW(0, L"EDIT", L"",
+                             WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | WS_TABSTOP, 0,
+                             0, 0, 0, main_, nullptr, hInst_, nullptr);
+    SendMessageW(input_, WM_SETFONT, (WPARAM)f10_, TRUE);
+    SendMessageW(input_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                 MAKELPARAM(S(14), S(14)));
+    SetWindowSubclass(input_, InputSubclass, 1, (DWORD_PTR)this);
+    SendMessageW(input_, 0x1501, TRUE,
+                 (LPARAM)L"描述你想要构建的内容，/ 调用指令，@ 文件或对话");
+    SetWindowTextW(input_, kInputHint);
+    inputPlaceholder_ = true;
+
+    workspaces_.clear();
+    logoSide_ = LoadLogo(S(190), S(48));
+    logoMain_ = LoadLogo(S(420), S(107));
+
+    HWND old[] = {chatTopCard_, chatCard_, inputCard_, lblChatCap_, cmbChatModel_,
+                  btnRefresh_, btnNew_, btnHistory_, chkThink_, inputHost_, btnSend_, lblHint_};
+    for (HWND h : old) {
+        if (h) ShowWindow(h, SW_HIDE);
+    }
+    ShowWindow(chatPage_, SW_HIDE);
+    ShowWindow(chat_, SW_HIDE);
+}
+
+void App::LoadWorkspaces(const Config& cfg) {
+    workspaces_.clear();
+    currentWsIndex_ = -1;
+    currentWorkspacePath_ = cfg.currentWorkspace;
+    for (const auto& raw : cfg.workspaces) {
+        if (raw.empty()) continue;
+        fs::path p(raw);
+        Workspace ws;
+        ws.path = p;
+        ws.name = p.filename().wstring();
+        if (ws.name.empty()) ws.name = p.wstring();
+        std::error_code ec;
+        ws.missing = !fs::is_directory(p, ec);
+        ws.store.SetFile(p / L".agent-local-deploy" / L"history.json");
+        if (!ws.missing) {
+            EnsureDir(p / L".agent-local-deploy");
+            SetFileAttributesW((p / L".agent-local-deploy").c_str(), FILE_ATTRIBUTE_HIDDEN);
+            std::wstring err;
+            if (!ws.store.Load(&err) && !err.empty())
+                AppendLogFile(L"工作区历史加载失败：" + err);
+        }
+        if (raw == currentWorkspacePath_) currentWsIndex_ = (int)workspaces_.size();
+        workspaces_.push_back(std::move(ws));
+    }
+    if (currentWsIndex_ < 0 && !workspaces_.empty()) {
+        currentWsIndex_ = 0;
+        currentWorkspacePath_ = workspaces_[0].path.wstring();
+    }
+    if (workspaces_.empty()) currentWorkspacePath_.clear();
+}
+
+HistoryStore* App::CurrentStore() {
+    if (currentWsIndex_ < 0 || currentWsIndex_ >= (int)workspaces_.size()) return nullptr;
+    if (workspaces_[currentWsIndex_].missing) return nullptr;
+    return &workspaces_[currentWsIndex_].store;
+}
+
+bool App::PickFolder(std::wstring& out) {
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&dlg))))
+        return false;
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    bool ok = false;
+    if (SUCCEEDED(dlg->Show(hwnd_))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                out = path;
+                CoTaskMemFree(path);
+                ok = true;
+            }
+            item->Release();
+        }
+    }
+    dlg->Release();
+    return ok;
+}
+
+void App::AddWorkspace() {
+    std::wstring picked;
+    if (!PickFolder(picked)) return;
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(fs::path(picked), ec);
+    if (ec) p = fs::path(picked);
+
+    for (size_t i = 0; i < workspaces_.size(); ++i) {
+        if (workspaces_[i].path == p) {
+            bool changed = ((int)i != currentWsIndex_);
+            currentWsIndex_ = (int)i;
+            currentWorkspacePath_ = p.wstring();
+            SaveCfg();
+            if (changed) NewChat();
+            InvalidateRect(sidebar_, nullptr, TRUE);
+            InvalidateRect(main_, nullptr, TRUE);
+            return;
+        }
+    }
+
+    Workspace ws;
+    ws.path = p;
+    ws.name = p.filename().wstring();
+    if (ws.name.empty()) ws.name = p.wstring();
+    ws.missing = false;
+    EnsureDir(p / L".agent-local-deploy");
+    SetFileAttributesW((p / L".agent-local-deploy").c_str(), FILE_ATTRIBUTE_HIDDEN);
+    ws.store.SetFile(p / L".agent-local-deploy" / L"history.json");
+    workspaces_.push_back(std::move(ws));
+    currentWsIndex_ = (int)workspaces_.size() - 1;
+    currentWorkspacePath_ = p.wstring();
+    SaveCfg();
+    NewChat();
+    InvalidateRect(sidebar_, nullptr, TRUE);
+    InvalidateRect(main_, nullptr, TRUE);
+}
+
+void App::RemoveWorkspace(size_t index) {
+    if (index >= workspaces_.size()) return;
+    std::wstring msg = L"移除工作区“" + workspaces_[index].name +
+                       L"”并删除其中的对话记录？\n\n只会删除该目录下的 .agent-local-deploy，"
+                       L"不会删除目录里的其他文件。";
+    if (MessageBoxW(sidebar_, msg.c_str(), L"移除工作区",
+                    MB_YESNO | MB_ICONWARNING) != IDYES)
+        return;
+
+    if (!workspaces_[index].missing) {
+        std::error_code ec;
+        fs::remove_all(workspaces_[index].path / L".agent-local-deploy", ec);
+    }
+    bool wasCurrent = ((int)index == currentWsIndex_);
+    workspaces_.erase(workspaces_.begin() + index);
+    if (wasCurrent) {
+        currentWsIndex_ = workspaces_.empty() ? -1 : std::min<int>((int)index, (int)workspaces_.size() - 1);
+        currentWorkspacePath_ = currentWsIndex_ >= 0 ? workspaces_[currentWsIndex_].path.wstring() : L"";
+        NewChat();
+    } else if (currentWsIndex_ > (int)index) {
+        --currentWsIndex_;
+    }
+    SaveCfg();
+    InvalidateRect(sidebar_, nullptr, TRUE);
+    InvalidateRect(main_, nullptr, TRUE);
+}
+
+void App::PromptText(const std::wstring& title, const std::wstring& initial, std::wstring& out,
+                     bool& ok) {
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.hInstance = hInst_;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpfnWndProc = PromptProc;
+        wc.lpszClassName = L"AgentPromptDialog";
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+    PromptState st;
+    st.out = &out;
+    st.ok = &ok;
+    ok = false;
+
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    RECT wr{0, 0, S(460), S(170)};
+    AdjustWindowRectEx(&wr, style, FALSE, WS_EX_DLGMODALFRAME);
+    RECT pr{};
+    GetWindowRect(hwnd_, &pr);
+    int w = wr.right - wr.left;
+    int h = wr.bottom - wr.top;
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"AgentPromptDialog", title.c_str(), style,
+                               pr.left + ((pr.right - pr.left) - w) / 2,
+                               pr.top + ((pr.bottom - pr.top) - h) / 2, w, h, hwnd_, nullptr,
+                               hInst_, &st);
+    if (!dlg) return;
+    SetWindowTextW(st.edit, initial.c_str());
+    SendMessageW(st.edit, EM_SETSEL, 0, -1);
+    EnableWindow(hwnd_, FALSE);
+    ShowWindow(dlg, SW_SHOW);
+    UpdateWindow(dlg);
+    SetFocus(st.edit);
+    MSG msg;
+    while (IsWindow(dlg) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (!IsDialogMessageW(dlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    EnableWindow(hwnd_, TRUE);
+    SetForegroundWindow(hwnd_);
+}
+
+void App::RenameConversation(size_t wsIndex, const std::wstring& id) {
+    if (wsIndex >= workspaces_.size()) return;
+    HistorySession* s = workspaces_[wsIndex].store.Find(id);
+    if (!s) return;
+    std::wstring title = s->title;
+    bool ok = false;
+    PromptText(L"重命名对话", title, title, ok);
+    if (!ok || Trim(title).empty()) return;
+    workspaces_[wsIndex].store.Rename(id, title);
+    std::wstring err;
+    workspaces_[wsIndex].store.Save(&err);
+    InvalidateRect(sidebar_, nullptr, TRUE);
+}
+
+void App::DeleteConversation(size_t wsIndex, const std::wstring& id) {
+    if (wsIndex >= workspaces_.size()) return;
+    if (MessageBoxW(sidebar_, L"确定删除这个对话？", L"删除对话",
+                    MB_YESNO | MB_ICONWARNING) != IDYES)
+        return;
+    workspaces_[wsIndex].store.Remove(id);
+    std::wstring err;
+    workspaces_[wsIndex].store.Save(&err);
+    if (currentSessionId_ == id) NewChat();
+    InvalidateRect(sidebar_, nullptr, TRUE);
 }
 
 void App::SelectComboByText(HWND combo, const std::wstring& text) {
@@ -1119,7 +1543,15 @@ void App::UpdateModelDesc() {
     SetWindowTextW(lblModelDesc_, desc.c_str());
 }
 
-void App::SaveCfg() { SaveConfig({model_, showThinking_, saveHistory_}); }
+void App::SaveCfg() {
+    Config cfg;
+    cfg.model = model_;
+    cfg.showThinking = showThinking_;
+    cfg.saveHistory = saveHistory_;
+    for (const auto& ws : workspaces_) cfg.workspaces.push_back(ws.path.wstring());
+    cfg.currentWorkspace = currentWorkspacePath_;
+    SaveConfig(cfg);
+}
 
 // ------------------------------------------------------------------ 布局
 
@@ -1128,6 +1560,12 @@ void App::Layout() {
     RECT rc;
     GetClientRect(hwnd_, &rc);
     int cx = rc.right, cy = rc.bottom;
+
+    if (chatMode_) {
+        SetWindowPos(chatPage_, nullptr, 0, 0, cx, cy, SWP_NOZORDER);
+        LayoutChatFull(cx, cy);
+        return;
+    }
 
     int headerH = S(68);
     SetWindowPos(header_, nullptr, 0, 0, cx, headerH, SWP_NOZORDER);
@@ -1281,6 +1719,482 @@ void App::LayoutChatPage(int w, int h) {
     SetWindowPos(btnHistClear_, nullptr, pad + (bw + S(8)) * 2, by, bw, S(30), SWP_NOZORDER);
     SetWindowPos(chkHistSave_, nullptr, pad, h - S(36), sideW - pad * 2, S(24),
                  SWP_NOZORDER);
+}
+
+void App::LayoutChatFull(int w, int h) {
+    int sideW = S(270);
+    SetWindowPos(sidebar_, nullptr, 0, 0, sideW, h, SWP_NOZORDER);
+    SetWindowPos(main_, nullptr, sideW, 0, w - sideW, h, SWP_NOZORDER);
+
+    int mw = w - sideW;
+    int inputW = std::min(mw - S(140), S(1040));
+    if (inputW < S(420)) inputW = std::max(S(300), mw - S(40));
+    int inputH = S(154);
+    int ix = (mw - inputW) / 2;
+    int iy = h - inputH - S(40);
+    inputRect_ = RECT{ix, iy, ix + inputW, iy + inputH};
+
+    SetWindowPos(input_, nullptr, ix + S(20), iy + S(14), inputW - S(40), S(82),
+                 SWP_NOZORDER);
+    SetWindowPos(chat_, nullptr, S(40), S(56), mw - S(80), std::max(S(120), iy - S(70)),
+                 SWP_NOZORDER);
+}
+
+void App::UpdateChatEmpty() {
+    chatEmpty_ = messages_.empty() && GetWindowTextLengthW(chat_) == 0;
+    ShowWindow(chat_, chatEmpty_ ? SW_HIDE : SW_SHOW);
+    InvalidateRect(main_, nullptr, TRUE);
+}
+
+void App::ScrollSidebar(int delta) {
+    sidebarScroll_ -= (delta / 120) * S(42);
+    if (sidebarScroll_ < 0) sidebarScroll_ = 0;
+    if (sidebarScroll_ > sidebarMaxScroll_) sidebarScroll_ = sidebarMaxScroll_;
+    InvalidateRect(sidebar_, nullptr, TRUE);
+}
+
+std::wstring App::RelTime(int64_t ts) const {
+    if (ts <= 0) return L"";
+    int64_t d = HistoryStore::Now() - ts;
+    if (d < 60) return L"刚刚";
+    if (d < 3600) return std::to_wstring(d / 60) + L" 分钟";
+    if (d < 86400) return std::to_wstring(d / 3600) + L" 小时";
+    if (d < 30 * 86400) return std::to_wstring(d / 86400) + L" 天";
+    time_t t = (time_t)ts;
+    tm lt{};
+    localtime_s(&lt, &t);
+    wchar_t buf[32] = {};
+    wcsftime(buf, 32, L"%m-%d", &lt);
+    return buf;
+}
+
+void App::PaintSidebar(HDC dc, const RECT& rc) {
+    Fill(dc, rc, kSidebarBg);
+    Fill(dc, RECT{rc.right - 1, 0, rc.right, rc.bottom}, RGB(0xe8, 0xea, 0xee));
+
+    if (logoSide_) {
+        DrawBitmapFit(dc, logoSide_, S(16), S(18), S(190), S(48));
+    } else {
+        TextLine(dc, L"HFSDR.CN", RECT{S(18), S(18), rc.right - S(16), S(66)}, f16b_, kText);
+    }
+
+    int w = rc.right;
+    RECT nr{S(16), S(80), w - S(16), S(118)};
+    FillRound(dc, nr, S(9), kCard);
+    StrokeRound(dc, nr, S(9), RGB(0xe1, 0xe4, 0xe9));
+    TextLine(dc, L"＋  新会话", nr, f10_, kBody, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    sbNew_ = nr;
+
+    RECT ar{S(16), S(132), w - S(16), S(160)};
+    Ellipse(dc, S(22), S(140), S(34), S(152));
+    TextLine(dc, L"自动化任务", RECT{S(42), S(134), w - S(16), S(158)}, f9_, kMuted);
+    sbAutomation_ = ar;
+
+    TextLine(dc, L"工作区", RECT{S(18), S(178), w - S(90), S(200)}, f9b_, kMuted);
+    RECT sr{w - S(86), S(176), w - S(58), S(202)};
+    TextLine(dc, L"⌕", sr, f11b_, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    sbSearch_ = sr;
+    RECT so{w - S(54), S(176), w - S(28), S(202)};
+    TextLine(dc, L"⇅", so, f10_, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    sbSort_ = so;
+    RECT ad{w - S(26), S(176), w - S(6), S(202)};
+    TextLine(dc, L"＋", ad, f10_, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    sbAdd_ = ad;
+
+    sbWs_.clear();
+    sbSess_.clear();
+    int y = S(210) - sidebarScroll_;
+    for (size_t wi = 0; wi < workspaces_.size(); ++wi) {
+        Workspace& ws = workspaces_[wi];
+        bool selected = ((int)wi == currentWsIndex_);
+        RECT wr{S(10), y, w - S(10), y + S(28)};
+        if (selected) FillRound(dc, wr, S(7), RGB(0xed, 0xf0, 0xf5));
+        FolderIcon(dc, S(24), y + S(8), ws.missing ? kWarn : (selected ? kBody : kMuted));
+        TextLine(dc, ws.missing ? ws.name + L"（目录不存在）" : ws.name,
+                 RECT{S(44), y, w - S(20), y + S(28)}, f10_,
+                 ws.missing ? kWarn : (selected ? kText : kBody),
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        sbWs_.push_back(SidebarWsHit{wr, ws.name, wi});
+        y += S(29);
+
+        if (ws.missing) {
+            y += S(6);
+            continue;
+        }
+        auto ordered = ws.store.Ordered();
+        for (HistorySession* s : ordered) {
+            RECT rr{S(30), y, w - S(16), y + S(25)};
+            std::wstring title = s->title;
+            if (title.size() > 14) title = title.substr(0, 14) + L"…";
+            TextLine(dc, title, RECT{S(48), y, w - S(72), y + S(25)}, f9_,
+                     s->id == currentSessionId_ ? kAccent : kMuted,
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            TextLine(dc, RelTime(s->updated), RECT{w - S(68), y, w - S(16), y + S(25)}, f9_,
+                     kMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            sbSess_.push_back(SidebarSessHit{rr, s->id, wi});
+            y += S(25);
+        }
+        y += S(8);
+    }
+    sidebarMaxScroll_ = std::max<int>(0, y - (rc.bottom - S(80)));
+    if (sidebarScroll_ > sidebarMaxScroll_) sidebarScroll_ = sidebarMaxScroll_;
+    if (sidebarScroll_ < 0) sidebarScroll_ = 0;
+    if (workspaces_.empty()) {
+        RECT er{S(16), S(214), w - S(16), S(244)};
+        FillRound(dc, er, S(9), kCard);
+        StrokeRound(dc, er, S(9), RGB(0xe1, 0xe4, 0xe9));
+        TextLine(dc, L"＋ 添加工作区", er, f10_, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        sbAdd_ = er;
+    }
+
+    int by = rc.bottom - S(48);
+    TextLine(dc, L"⚙  部署管理", RECT{S(22), by, w - S(16), by + S(24)}, f9_, kMuted);
+    sbDeploy_ = RECT{S(14), by - S(2), w - S(14), by + S(26)};
+    TextLine(dc, L"v1.2.0", RECT{S(22), rc.bottom - S(24), w - S(16), rc.bottom - S(6)}, f9_,
+             RGB(0xb0, 0xb5, 0xbd));
+}
+
+void App::PaintChatMain(HDC dc, const RECT& rc) {
+    Fill(dc, rc, kCard);
+    int w = rc.right;
+
+    if (chatEmpty_ && logoMain_) {
+        int lw = S(420), lh = S(107);
+        int ly = std::max<int>(S(80), (inputRect_.top - lh) / 2 - S(20));
+        DrawBitmapFit(dc, logoMain_, (w - lw) / 2, ly, lw, lh);
+    }
+
+    RECT ir = inputRect_;
+    FillRound(dc, ir, S(16), kCard);
+    StrokeRound(dc, ir, S(16), RGB(0xe4, 0xe7, 0xec));
+
+    int rowY = ir.bottom - S(44);
+    std::wstring wsName = L"选择工作区";
+    if (currentWsIndex_ >= 0 && currentWsIndex_ < (int)workspaces_.size())
+        wsName = workspaces_[currentWsIndex_].name;
+    RECT wr{ir.left + S(18), rowY, ir.left + S(150), rowY + S(30)};
+    FolderIcon(dc, wr.left, rowY + S(9), kMuted);
+    TextLine(dc, wsName + L"  ⌄", RECT{wr.left + S(22), rowY, wr.right, rowY + S(30)},
+             f10_, kBody);
+    cmWorkspace_ = wr;
+
+    RECT mr{ir.left + S(174), rowY, ir.left + S(322), rowY + S(30)};
+    Ellipse(dc, mr.left, rowY + S(9), mr.left + S(11), rowY + S(20));
+    TextLine(dc, mode_ + L"  ⌄", RECT{mr.left + S(20), rowY, mr.right, rowY + S(30)}, f10_,
+             kBody);
+    cmMode_ = mr;
+
+    RECT pr{ir.left + S(346), rowY, ir.left + S(500), rowY + S(30)};
+    TextLine(dc, permission_ + L"  ⌄", pr, f10_, kBody);
+    cmPerm_ = pr;
+
+    std::wstring modelNow = ComboText(cmbChatModel_);
+    if (modelNow.empty()) modelNow = model_;
+    if (modelNow.empty()) modelNow = L"（这里显示当前模型）";
+    int sendCx = ir.right - S(42);
+    RECT mlr{ir.right - S(300), rowY, ir.right - S(72), rowY + S(30)};
+    TextLine(dc, modelNow + L"  ⌄", mlr, f9_, kMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    cmModel_ = mlr;
+
+    int sr = S(18);
+    int sy = rowY + S(15) - sr;
+    RECT sendR{sendCx - sr, sy, sendCx + sr, sy + sr * 2};
+    HGDIOBJ oldBrush = SelectObject(dc, Brush(generating_ ? RGB(0x9a, 0xa2, 0xad) : kAccent));
+    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+    Ellipse(dc, sendR.left, sendR.top, sendR.right, sendR.bottom);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    TextLine(dc, generating_ ? L"■" : L"↑", sendR, f11b_, kCard,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    cmSend_ = sendR;
+
+    RECT hr{w - S(66), S(18), w - S(40), S(44)};
+    StrokeRound(dc, hr, S(13), RGB(0xdc, 0xe0, 0xe6));
+    TextLine(dc, L"?", hr, f9b_, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    cmHelp_ = hr;
+    RECT qr{w - S(34), S(18), w - S(8), S(44)};
+    StrokeRound(dc, qr, S(6), RGB(0xdc, 0xe0, 0xe6));
+    TextLine(dc, L"▤", qr, f9_, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    cmPanel_ = qr;
+}
+
+void App::OnSidebarClick(int x, int y) {
+    POINT p{x, y};
+    if (PtInRect(&sbNew_, p)) {
+        if (!CurrentStore()) AddWorkspace();
+        if (!CurrentStore()) return;
+        NewChat();
+        return;
+    }
+    if (PtInRect(&sbDeploy_, p)) {
+        SelectTab(0);
+        return;
+    }
+    if (PtInRect(&sbAdd_, p)) {
+        AddWorkspace();
+        return;
+    }
+    for (const auto& ws : sbWs_) {
+        if (PtInRect(&ws.rc, p)) {
+            bool changed = ((int)ws.index != currentWsIndex_);
+            currentWsIndex_ = (int)ws.index;
+            currentWorkspacePath_ = workspaces_[ws.index].path.wstring();
+            SaveCfg();
+            if (changed) NewChat();
+            InvalidateRect(sidebar_, nullptr, TRUE);
+            InvalidateRect(main_, nullptr, TRUE);
+            return;
+        }
+    }
+    for (const auto& s : sbSess_) {
+        if (PtInRect(&s.rc, p)) {
+            currentWsIndex_ = (int)s.wsIndex;
+            currentWorkspacePath_ = workspaces_[s.wsIndex].path.wstring();
+            LoadSession(s.id);
+            InvalidateRect(sidebar_, nullptr, TRUE);
+            return;
+        }
+    }
+}
+
+void App::OnSidebarRightClick(int x, int y) {
+    POINT p{x, y};
+    for (const auto& ws : sbWs_) {
+        if (PtInRect(&ws.rc, p)) {
+            HMENU menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING, 7400, L"移除工作区（同时删除对话）");
+            POINT pt{x, y};
+            ClientToScreen(sidebar_, &pt);
+            int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x,
+                                     pt.y, 0, sidebar_, nullptr);
+            DestroyMenu(menu);
+            if (cmd == 7400) RemoveWorkspace(ws.index);
+            return;
+        }
+    }
+    for (const auto& s : sbSess_) {
+        if (PtInRect(&s.rc, p)) {
+            HMENU menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING, 7500, L"重命名对话");
+            AppendMenuW(menu, MF_STRING, 7501, L"删除对话");
+            POINT pt{x, y};
+            ClientToScreen(sidebar_, &pt);
+            int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x,
+                                     pt.y, 0, sidebar_, nullptr);
+            DestroyMenu(menu);
+            if (cmd == 7500) RenameConversation(s.wsIndex, s.id);
+            if (cmd == 7501) DeleteConversation(s.wsIndex, s.id);
+            return;
+        }
+    }
+}
+
+void App::OnChatMainClick(int x, int y) {
+    POINT p{x, y};
+    if (PtInRect(&cmSend_, p)) {
+        OnSend();
+        return;
+    }
+    if (PtInRect(&cmWorkspace_, p)) {
+        ShowWorkspaceMenu(main_, cmWorkspace_);
+        return;
+    }
+    if (PtInRect(&cmMode_, p)) {
+        ShowModeMenu(main_, cmMode_);
+        return;
+    }
+    if (PtInRect(&cmPerm_, p)) {
+        ShowPermMenu(main_, cmPerm_);
+        return;
+    }
+    if (PtInRect(&cmModel_, p)) {
+        ShowModelMenu(main_, cmModel_);
+        return;
+    }
+    if (PtInRect(&cmHelp_, p)) {
+        ShellExecuteW(nullptr, L"open", L"https://github.com/tomatoOyster/Agent-local-deploy",
+                      nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    if (PtInRect(&cmPanel_, p)) {
+        SelectTab(0);
+        return;
+    }
+    SetFocus(input_);
+}
+
+void App::ShowWorkspaceMenu(HWND owner, RECT anchor) {
+    HMENU menu = CreatePopupMenu();
+    for (size_t i = 0; i < workspaces_.size(); ++i) {
+        AppendMenuW(menu,
+                    MF_STRING | ((int)i == currentWsIndex_ ? MF_CHECKED : 0),
+                    7000 + (UINT)i, workspaces_[i].name.c_str());
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 7999, L"添加工作区…");
+    POINT pt{anchor.left, anchor.bottom};
+    ClientToScreen(owner, &pt);
+    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0,
+                             owner, nullptr);
+    DestroyMenu(menu);
+    if (cmd == 7999) {
+        AddWorkspace();
+        return;
+    }
+    if (cmd >= 7000) {
+        size_t idx = (size_t)(cmd - 7000);
+        if (idx < workspaces_.size()) {
+            bool changed = ((int)idx != currentWsIndex_);
+            currentWsIndex_ = (int)idx;
+            currentWorkspacePath_ = workspaces_[idx].path.wstring();
+            SaveCfg();
+            if (changed) NewChat();
+            InvalidateRect(sidebar_, nullptr, TRUE);
+            InvalidateRect(main_, nullptr, TRUE);
+        }
+    }
+}
+
+void App::ShowModeMenu(HWND owner, RECT anchor) {
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING | (mode_ == L"标准模式" ? MF_CHECKED : 0), 7100, L"标准模式");
+    AppendMenuW(menu, MF_STRING | (mode_ == L"深度思考" ? MF_CHECKED : 0), 7101, L"深度思考");
+    POINT pt{anchor.left, anchor.bottom};
+    ClientToScreen(owner, &pt);
+    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0,
+                             owner, nullptr);
+    DestroyMenu(menu);
+    if (cmd == 7100) mode_ = L"标准模式";
+    if (cmd == 7101) mode_ = L"深度思考";
+    InvalidateRect(main_, nullptr, TRUE);
+}
+
+void App::ShowPermMenu(HWND owner, RECT anchor) {
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING | (permission_ == L"完全权限" ? MF_CHECKED : 0), 7200, L"完全权限");
+    AppendMenuW(menu, MF_STRING | (permission_ == L"仅查看" ? MF_CHECKED : 0), 7201, L"仅查看");
+    POINT pt{anchor.left, anchor.bottom};
+    ClientToScreen(owner, &pt);
+    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0,
+                             owner, nullptr);
+    DestroyMenu(menu);
+    if (cmd == 7200) permission_ = L"完全权限";
+    if (cmd == 7201) permission_ = L"仅查看";
+    InvalidateRect(main_, nullptr, TRUE);
+}
+
+void App::ShowModelMenu(HWND owner, RECT anchor) {
+    std::vector<std::wstring> names = chatModels_;
+    if (names.empty()) {
+        for (const auto& s : ModelSpecs()) names.push_back(s.name);
+    }
+    HMENU menu = CreatePopupMenu();
+    std::wstring cur = ComboText(cmbChatModel_);
+    for (size_t i = 0; i < names.size(); ++i) {
+        AppendMenuW(menu, MF_STRING | (names[i] == cur ? MF_CHECKED : 0), 7300 + (UINT)i,
+                    names[i].c_str());
+    }
+    POINT pt{anchor.left, anchor.bottom};
+    ClientToScreen(owner, &pt);
+    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0,
+                             owner, nullptr);
+    DestroyMenu(menu);
+    if (cmd >= 7300) {
+        size_t idx = (size_t)(cmd - 7300);
+        if (idx < names.size()) SetChatModel(names[idx]);
+    }
+}
+
+void App::SetChatModel(const std::wstring& name) {
+    int idx = (int)SendMessageW(cmbChatModel_, CB_FINDSTRINGEXACT, (WPARAM)-1,
+                                (LPARAM)name.c_str());
+    if (idx < 0) {
+        SendMessageW(cmbChatModel_, CB_ADDSTRING, 0, (LPARAM)name.c_str());
+        idx = (int)SendMessageW(cmbChatModel_, CB_GETCOUNT, 0, 0) - 1;
+    }
+    SendMessageW(cmbChatModel_, CB_SETCURSEL, (WPARAM)idx, 0);
+    chatModelNow_ = name;
+    InvalidateRect(main_, nullptr, TRUE);
+}
+
+LRESULT CALLBACK App::SidebarProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    App* app = reinterpret_cast<App*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (m == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        return TRUE;
+    }
+    if (!app) return DefWindowProcW(h, m, w, l);
+    switch (m) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc{};
+            GetClientRect(h, &rc);
+            app->PaintSidebar(dc, rc);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            app->OnSidebarClick(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            return 0;
+        }
+        case WM_RBUTTONUP: {
+            app->OnSidebarRightClick(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            int delta = GET_WHEEL_DELTA_WPARAM(w);
+            app->sidebarScroll_ -= (delta / 120) * app->S(42);
+            if (app->sidebarScroll_ < 0) app->sidebarScroll_ = 0;
+            if (app->sidebarScroll_ > app->sidebarMaxScroll_)
+                app->sidebarScroll_ = app->sidebarMaxScroll_;
+            InvalidateRect(h, nullptr, TRUE);
+            return 0;
+        }
+        default:
+            break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+LRESULT CALLBACK App::ChatMainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    App* app = reinterpret_cast<App*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (m == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        return TRUE;
+    }
+    if (!app) return DefWindowProcW(h, m, w, l);
+    switch (m) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc{};
+            GetClientRect(h, &rc);
+            app->PaintChatMain(dc, rc);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            app->OnChatMainClick(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            return 0;
+        }
+        case WM_COMMAND:
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN:
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX:
+        case WM_DRAWITEM:
+            return SendMessageW(GetAncestor(h, GA_ROOT), m, w, l);
+        default:
+            break;
+    }
+    return DefWindowProcW(h, m, w, l);
 }
 
 // ------------------------------------------------------------------ 通用
@@ -1538,11 +2452,25 @@ void App::OpenLogFile() {
 
 void App::SelectTab(int index) {
     if (index < 0) index = 0;
+    chatMode_ = (index == 1);
     TabCtrl_SetCurSel(hTab_, index);
-    ShowWindow(pageDeploy_, index == 0 ? SW_SHOW : SW_HIDE);
-    ShowWindow(pageChat_, index == 1 ? SW_SHOW : SW_HIDE);
-    InvalidateRect(hTab_, nullptr, FALSE);
-    if (index == 1) SetFocus(input_);
+    ShowWindow(header_, chatMode_ ? SW_HIDE : SW_SHOW);
+    ShowWindow(accentBar_, chatMode_ ? SW_HIDE : SW_SHOW);
+    ShowWindow(divider_, chatMode_ ? SW_HIDE : SW_SHOW);
+    ShowWindow(lblBadge_, chatMode_ ? SW_HIDE : SW_SHOW);
+    ShowWindow(lblStatus_, chatMode_ ? SW_HIDE : SW_SHOW);
+    ShowWindow(hTab_, chatMode_ ? SW_HIDE : SW_SHOW);
+    ShowWindow(pageDeploy_, chatMode_ ? SW_HIDE : SW_SHOW);
+    ShowWindow(pageChat_, SW_HIDE);
+    ShowWindow(chatPage_, chatMode_ ? SW_SHOW : SW_HIDE);
+    Layout();
+    if (chatMode_) {
+        UpdateChatEmpty();
+        InvalidateRect(sidebar_, nullptr, TRUE);
+        SetFocus(input_);
+    } else {
+        InvalidateRect(hTab_, nullptr, FALSE);
+    }
 }
 
 // ------------------------------------------------------------------ 对话
@@ -1558,6 +2486,8 @@ void App::RefreshModels(bool async) {
 
     Post([this, infos] {
         std::wstring current = ComboText(cmbChatModel_);
+        chatModels_.clear();
+        for (const auto& m : infos) chatModels_.push_back(m.name);
         SendMessageW(cmbChatModel_, CB_RESETCONTENT, 0, 0);
         for (const auto& m : infos)
             SendMessageW(cmbChatModel_, CB_ADDSTRING, 0, (LPARAM)m.name.c_str());
@@ -1615,6 +2545,8 @@ void App::NewChat() {
     SendMessageW(chat_, EM_SETREADONLY, FALSE, 0);
     SetWindowTextW(chat_, L"");
     SendMessageW(chat_, EM_SETREADONLY, TRUE, 0);
+    UpdateChatEmpty();
+    InvalidateRect(sidebar_, nullptr, TRUE);
     SetFocus(input_);
 }
 
@@ -1672,8 +2604,18 @@ void App::AnimateSidebar() {
 }
 
 void App::LoadSession(const std::wstring& id) {
-    HistorySession* s = history_.Find(id);
+    HistorySession* s = nullptr;
+    size_t wsIndex = 0;
+    for (size_t i = 0; i < workspaces_.size(); ++i) {
+        s = workspaces_[i].store.Find(id);
+        if (s) {
+            wsIndex = i;
+            break;
+        }
+    }
     if (!s) return;
+    currentWsIndex_ = (int)wsIndex;
+    currentWorkspacePath_ = workspaces_[wsIndex].path.wstring();
 
     SendMessageW(chat_, EM_SETREADONLY, FALSE, 0);
     SetWindowTextW(chat_, L"");
@@ -1682,6 +2624,7 @@ void App::LoadSession(const std::wstring& id) {
     messages_.clear();
     currentSessionId_ = s->id;
     RenderHistorySession(*s);
+    chatModelNow_ = s->model;
 
     if (!s->model.empty()) {
         SelectComboByText(cmbChatModel_, s->model);
@@ -1692,10 +2635,14 @@ void App::LoadSession(const std::wstring& id) {
     int len = GetWindowTextLengthW(chat_);
     SendMessageW(chat_, EM_SETSEL, len, len);
     SendMessageW(chat_, EM_SCROLLCARET, 0, 0);
+    UpdateChatEmpty();
+    InvalidateRect(sidebar_, nullptr, TRUE);
+    InvalidateRect(main_, nullptr, TRUE);
     SetWindowTextW(lblStatus_,
                    Format(L"已加载历史 · %s%s", s->title.c_str(),
                           s->model.empty() ? L"" : (L" · " + s->model).c_str())
                        .c_str());
+    SaveCfg();
     SetFocus(input_);
 }
 
@@ -1808,6 +2755,7 @@ void App::ChatError(const std::wstring& text) {
 }
 
 void App::OnSend() {
+    if (inputPlaceholder_) return;
     if (generating_) {
         chatStop_ = true;
         return;
@@ -1829,7 +2777,19 @@ void App::OnSend() {
         return;
     }
 
-    SetWindowTextW(input_, L"");
+    HistoryStore* store = CurrentStore();
+    if (!store) {
+        AddWorkspace();
+        store = CurrentStore();
+    }
+    if (!store) {
+        ChatError(L"\n[提示] 请先在左侧添加一个工作区目录。\n\n");
+        return;
+    }
+
+    SetWindowTextW(input_, kInputHint);
+    inputPlaceholder_ = true;
+    SendMessageW(input_, EM_SETSEL, 0, -1);
     ChatUser(text);
     ChatRole(model);
 
@@ -1837,18 +2797,21 @@ void App::OnSend() {
     if (messages_.size() > 20) {
         messages_.erase(messages_.begin(), messages_.begin() + (messages_.size() - 20));
     }
+    UpdateChatEmpty();
 
     if (saveHistory_) {
-        if (currentSessionId_.empty() || !history_.Find(currentSessionId_)) {
-            currentSessionId_ = history_.Create(model, text);
+        if (currentSessionId_.empty() || !store->Find(currentSessionId_)) {
+            currentSessionId_ = store->Create(model, text);
         }
         HistoryMessage hm;
         hm.role = L"user";
         hm.content = text;
         hm.ts = HistoryStore::Now();
-        history_.AddMessage(currentSessionId_, hm);
+        store->AddMessage(currentSessionId_, hm);
         std::wstring herr;
-        if (!history_.Save(&herr)) Log(L"历史保存失败：" + herr, Tag::Warn);
+        if (!store->Save(&herr)) Log(L"历史保存失败：" + herr, Tag::Warn);
+        InvalidateRect(sidebar_, nullptr, TRUE);
+        InvalidateRect(main_, nullptr, TRUE);
     }
 
     chatStop_ = false;
@@ -1856,6 +2819,7 @@ void App::OnSend() {
     chatModelNow_ = model;
     SetWindowTextW(btnSend_, L"停止");
     InvalidateRect(btnSend_, nullptr, TRUE);
+    InvalidateRect(main_, nullptr, TRUE);
     SetStatus(Format(L"正在生成…（%s）", model.c_str()));
 
     auto msgs = messages_;
@@ -2231,6 +3195,9 @@ void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted, double 
     CharFmt base;
     base.color = kText;
     ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+    UpdateChatEmpty();
+    InvalidateRect(main_, nullptr, TRUE);
+    InvalidateRect(sidebar_, nullptr, TRUE);
 
     if (!err.empty()) {
         ChatError(L"\n[出错] " + err + L"\n");
@@ -2242,7 +3209,8 @@ void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted, double 
     std::wstring trimmed = Trim(reply);
     if (!trimmed.empty()) messages_.emplace_back("assistant", W2U8(trimmed));
     bool stopped = chatStop_.load() || aborted;
-    if (saveHistory_ && !currentSessionId_.empty() && !trimmed.empty()) {
+    HistoryStore* store = CurrentStore();
+    if (saveHistory_ && store && !currentSessionId_.empty() && !trimmed.empty()) {
         HistoryMessage hm;
         hm.role = L"assistant";
         hm.content = trimmed;
@@ -2251,9 +3219,9 @@ void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted, double 
         hm.tokens = tokens;
         hm.aborted = stopped;
         hm.ts = HistoryStore::Now();
-        history_.AddMessage(currentSessionId_, hm);
+        store->AddMessage(currentSessionId_, hm);
         std::wstring herr;
-        if (!history_.Save(&herr)) Log(L"历史保存失败：" + herr, Tag::Warn);
+        if (!store->Save(&herr)) Log(L"历史保存失败：" + herr, Tag::Warn);
     }
     std::wstring speed;
     if (tps > 0) {
@@ -2297,14 +3265,40 @@ void App::OnClose() {
     deployStop_ = true;
     chatStop_ = true;
     SaveCfg();
-    std::wstring herr;
-    history_.Save(&herr);
+    for (auto& ws : workspaces_) {
+        std::wstring herr;
+        ws.store.Save(&herr);
+    }
     DestroyWindow(hwnd_);
 }
 
 LRESULT CALLBACK App::InputSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
                                     DWORD_PTR ref) {
     App* self = reinterpret_cast<App*>(ref);
+    if (m == WM_MOUSEWHEEL) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        RECT sr{};
+        GetWindowRect(self->sidebar_, &sr);
+        if (PtInRect(&sr, pt)) {
+            self->ScrollSidebar(GET_WHEEL_DELTA_WPARAM(w));
+            return 0;
+        }
+    }
+    if (m == WM_KEYDOWN && w == VK_F2) {
+        if (!self->currentSessionId_.empty() && self->currentWsIndex_ >= 0)
+            self->RenameConversation((size_t)self->currentWsIndex_, self->currentSessionId_);
+        return 0;
+    }
+    if ((m == WM_CHAR || m == WM_KEYDOWN) && self->inputPlaceholder_) {
+        bool typing = (m == WM_CHAR && w >= 0x20 && w != 0x7f) ||
+                      (m == WM_KEYDOWN && w == VK_BACK) || m == WM_PASTE;
+        if (typing) {
+            SetWindowTextW(h, L"");
+            self->inputPlaceholder_ = false;
+            InvalidateRect(h, nullptr, TRUE);
+        }
+    }
     if (m == WM_KEYDOWN && w == VK_RETURN) {
         if (GetKeyState(VK_SHIFT) & 0x8000) {
             SendMessageW(h, EM_REPLACESEL, TRUE, (LPARAM)L"\r\n");
@@ -2437,13 +3431,33 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             break;
         case WM_GETMINMAXINFO: {
             auto mmi = reinterpret_cast<MINMAXINFO*>(l);
-            mmi->ptMinTrackSize.x = S(840);
-            mmi->ptMinTrackSize.y = S(660);
+            mmi->ptMinTrackSize.x = S(1000);
+            mmi->ptMinTrackSize.y = S(700);
             return 0;
         }
-        case WM_COMMAND:
+        case WM_COMMAND: {
+            HWND from = reinterpret_cast<HWND>(l);
+            int code = HIWORD(w);
+            if (from == input_) {
+                if (code == EN_SETFOCUS && inputPlaceholder_) {
+                    // 保持灰色占位提示，输入第一个字符时由 InputSubclass 清空
+                } else if (code == EN_KILLFOCUS && GetWindowTextLengthW(input_) == 0) {
+                    SetWindowTextW(input_, kInputHint);
+                    inputPlaceholder_ = true;
+                } else if (code == EN_CHANGE && inputPlaceholder_) {
+                    int len = GetWindowTextLengthW(input_);
+                    std::wstring cur((size_t)len + 1, L'\0');
+                    GetWindowTextW(input_, cur.data(), len + 1);
+                    cur.resize((size_t)len);
+                    if (cur != kInputHint) {
+                        inputPlaceholder_ = false;
+                        InvalidateRect(input_, nullptr, TRUE);
+                    }
+                }
+            }
             OnCommand(LOWORD(w), HIWORD(w));
             return 0;
+        }
         case WM_DRAWITEM:
             DrawItem(reinterpret_cast<DRAWITEMSTRUCT*>(l));
             return TRUE;
@@ -2464,6 +3478,12 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         case WM_CTLCOLOREDIT: {
             HDC dc = reinterpret_cast<HDC>(w);
+            HWND edit = reinterpret_cast<HWND>(l);
+            if (edit == input_) {
+                SetTextColor(dc, inputPlaceholder_ ? kMuted : kText);
+                SetBkColor(dc, kCard);
+                return (LRESULT)Brush(kCard);
+            }
             SetTextColor(dc, kText);
             SetBkColor(dc, kInputBg);
             return (LRESULT)Brush(kInputBg);
@@ -2519,11 +3539,13 @@ bool App::Create() {
     wc.hIconSm = wc.hIcon;
     if (!RegisterClassExW(&wc)) return false;
 
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     UINT dpi = GetDpiForSystem();
     if (dpi == 0) dpi = 96;
-    RECT client{0, 0, MulDiv(900, (int)dpi, 96), MulDiv(760, (int)dpi, 96)};
+    RECT client{0, 0, MulDiv(1280, (int)dpi, 96), MulDiv(800, (int)dpi, 96)};
     AdjustWindowRectEx(&client, WS_OVERLAPPEDWINDOW, FALSE, 0);
     int w = client.right - client.left;
     int hgt = client.bottom - client.top;

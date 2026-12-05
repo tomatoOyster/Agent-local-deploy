@@ -9,8 +9,6 @@
 
 namespace {
 
-const wchar_t* kHistoryDir = L"history";
-const wchar_t* kHistoryFile = L"sessions.json";
 const size_t kMaxSessions = 200;
 const size_t kMaxMessages = 400;
 
@@ -60,8 +58,6 @@ int64_t I(const Json* obj, const char* key, int64_t def = 0) {
 
 }  // namespace
 
-fs::path HistoryStore::FilePath() { return Paths::Root() / kHistoryDir / kHistoryFile; }
-
 int64_t HistoryStore::Now() { return (int64_t)time(nullptr); }
 
 std::wstring HistoryStore::TimeText(int64_t ts) {
@@ -76,7 +72,8 @@ std::wstring HistoryStore::TimeText(int64_t ts) {
 
 bool HistoryStore::Load(std::wstring* err) {
     sessions_.clear();
-    fs::path path = FilePath();
+    if (file_.empty()) return true;
+    fs::path path = file_;
     FILE* f = _wfopen(path.c_str(), L"rb");
     if (!f) return true;  // 没有历史文件不是错误
 
@@ -176,7 +173,7 @@ bool HistoryStore::Save(std::wstring* err) {
         }
         root["sessions"] = arr;
 
-        fs::path path = FilePath();
+        fs::path path = file_;
         EnsureDir(path.parent_path());
         fs::path tmp = path;
         tmp += L".tmp";
@@ -218,6 +215,15 @@ void HistoryStore::Remove(const std::wstring& id) {
     sessions_.erase(std::remove_if(sessions_.begin(), sessions_.end(),
                                    [&](const HistorySession& s) { return s.id == id; }),
                     sessions_.end());
+}
+
+void HistoryStore::Rename(const std::wstring& id, const std::wstring& title) {
+    HistorySession* s = Find(id);
+    if (!s) return;
+    std::wstring t = Trim(title);
+    if (t.empty()) return;
+    s->title = t;
+    s->updated = Now();
 }
 
 void HistoryStore::Clear() { sessions_.clear(); }

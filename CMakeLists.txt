@@ -32,4 +32,4 @@ else()
 endif()
 
 target_link_libraries(AgentLocalDeploy PRIVATE
-  winhttp comctl32 shell32 advapi32 ws2_32 gdi32 user32)
+  winhttp comctl32 shell32 advapi32 ws2_32 gdi32 user32 ole32 uuid)

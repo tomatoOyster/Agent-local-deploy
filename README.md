@@ -13,14 +13,14 @@
 
 ![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)
 
-> 编译好的程序请到本仓库的 **Releases** 页面下载（V1.1.0 测试版）。
+> 编译好的程序请到本仓库的 **Releases** 页面下载（V1.2.0 测试版）。
 
 一个用 **C++ 和纯 Win32 API** 写的本地大模型部署工具：自动准备 Ollama 运行环境、下载并注册 DeepSeek-R1 模型、提供本地对话窗口。推理和对话全部在本机完成，不上传聊天内容。
 
 不依赖任何第三方头文件或库，只使用 Windows 自带组件：
 `user32` / `gdi32` / `comctl32` / `winhttp` / `advapi32` / `shell32` / `ws2_32`。
 
-- 程序：`Agent-local-deploy.exe`（约 3.5MB，x64，静态链接）
+- 程序：`Agent-local-deploy.exe`（约 5.1MB，x64，静态链接）
 - 源码：19 个文件、约 5100 行（`src/`）
 - 运行环境：首次部署时按需下载，不随包分发
 - 配置与日志：`config.json`、`deploy.log`，与原 Python 版兼容
@@ -78,8 +78,12 @@
 - 用户消息气泡、具体模型名角色行、错误提示分色显示
 - Enter 发送、Shift+Enter 换行、生成中可停止
 - 对话页模型下拉框，按体积自动选择可用模型
-- 历史对话：本地保存、打开、删除、清空，重启后不丢；左侧滑出侧边栏，带展开/收起动画
-- 新对话一键清空上下文
+- **工作区目录**：用户自己选择本地文件夹作为工作区，对话按工作区隔离
+- 每个工作区可建多个对话；对话默认以第一句话命名，可右键或按 `F2` 重命名
+- 对话数据保存在工作区下的 `.agent-local-deploy\history.json`
+- 移除工作区时同时删除该工作区的对话记录（不会删除目录里的其他文件）
+- 全屏对话页：左侧常驻工作区侧边栏，右侧聊天区铺满窗口，不再收起侧边栏
+- 新对话一键清空上下文，对话仍保存在当前工作区
 
 **工程**
 
@@ -94,15 +98,14 @@
 
 <table>
   <tr>
-    <td align="center"><img src="docs/ui-deploy.png" width="280" alt="部署页"></td>
-    <td align="center"><img src="docs/ui-chat.png" width="280" alt="对话页"></td>
-    <td align="center"><img src="docs/ui-chat-error.png" width="280" alt="错误提示"></td>
+    <td align="center"><img src="docs/ui-deploy.png" width="420" alt="部署页"></td>
+    <td align="center"><img src="docs/ui-chat.png" width="420" alt="对话页"></td>
   </tr>
 </table>
 
-历史侧边栏（带展开/收起动画）：
+全屏对话页：左侧工作区/对话侧边栏常驻，右侧聊天区铺满窗口：
 
-<img src="docs/ui-history.png" width="620" alt="历史侧边栏">
+<img src="docs/ui-workspaces.png" width="820" alt="工作区与对话侧边栏">
 
 ---
 
@@ -120,7 +123,7 @@ cpp/
 ├─ build.ps1               一键编译（MinGW-w64 g++）
 ├─ build.bat               调用 build.ps1 的批处理
 ├─ CMakeLists.txt          CMake 工程（可选）
-├─ src/                    源码（19 个文件，约 5100 行）
+├─ src/                    源码（19 个文件，约 6000 行）
 │  ├─ main.cpp             入口：GUI / --selftest / --deploy / --sha256
 │  ├─ common.h/.cpp        编码、路径、环境探测、代理、SHA256、通用工具
 │  ├─ json.h/.cpp          极简 JSON 解析/序列化
@@ -133,6 +136,7 @@ cpp/
 │  └─ ui.h/.cpp            Win32 界面（自绘控件、聊天气泡）
 ├─ res/
 │  ├─ app.rc               资源脚本
+│  ├─ logo.bmp             内置 HFSDR 标识（编译进 exe）
 │  └─ app.manifest         Common Controls v6 + DPI 感知 + longPathAware
 ├─ docs/                   界面截图
 ├─ test/                   开发用假 Ollama 服务与自动化测试
@@ -151,9 +155,17 @@ cpp/
 │  ├─ ollama.zip           运行环境安装包（成功解压后删除）
 │  └─ gguf/                临时 GGUF（注册后删除）
 ├─ history/
-│  └─ sessions.json        历史对话（本地明文）
+│  └─ sessions.json        旧版历史（升级后不再读取，保留不删）
 ├─ deploy.log              运行日志（追加写入）
 └─ selftest.txt            自检输出（--selftest）
+```
+
+对话数据不在这里，而是保存在每个用户选择的工作区目录下：
+
+```
+<工作区>/
+└─ .agent-local-deploy/
+   └─ history.json         该工作区的全部对话（本地明文，隐藏目录）
 ```
 
 > 删除 `ollama\`、`models\`、`downloads\` 即可回到“全新首次运行”状态。
@@ -190,7 +202,9 @@ cpp/
 4. 点「一键部署」
 5. 如果没有运行环境，会自动从 `https://hfsdr.cn/ollama` 下载（约 1.9GB，约 30-35 分钟），下载后校验 SHA256
 6. 解压、启动服务、下载模型全部自动完成
-7. 完成后自动切到「对话」页，直接输入问题即可
+7. 完成后自动切到「对话」页
+8. 在左侧「工作区」旁点 `＋`，选择一个本地文件夹作为工作区
+9. 点「＋ 新会话」，输入问题即可；对话会保存到该工作区的 `.agent-local-deploy\history.json`
 
 ### 已有运行环境和模型
 
@@ -293,15 +307,23 @@ be684af9917fa78439d576ee5c7611f38fbee5a641e3d2de0c6ad33009377dbe
 
 ### 对话页
 
-- **模型下拉框**：列出 `/api/tags` 中的模型；刷新时优先选部署页模型，否则选体积最小的 DeepSeek
-- **刷新**：重新读取模型列表
-- **新对话**：清空当前上下文和聊天区（历史仍保留）
-- **历史**：从左侧滑出历史侧边栏（带展开/收起动画），可加载、删除、清空；点 `×` 收起；可切换是否保存历史
+- **全屏布局**：切到对话页后，顶部标题栏和标签页隐藏；左侧工作区侧边栏常驻（270px），右侧聊天区铺满窗口
+- **工作区**：用户点「工作区」右侧 `＋` 或「＋ 添加工作区」，通过系统文件夹选择框选一个本地目录
+  - 侧边栏显示目录名，不改名、不复制目录
+  - 每个工作区独立保存对话，互不影响
+  - 工作区目录被移动/删除时显示「目录不存在」，历史仍可查看，但不能新建对话
+- **新会话**：在左侧「＋ 新会话」新建；对话归属于当前选中的工作区
+- **对话列表**：每个工作区下显示该工作区的全部对话，按更新时间排序；多时可用滚轮在侧边栏滚动
+- **重命名对话**：右键对话 →「重命名对话」，或选中后按 `F2`
+- **删除对话**：右键对话 →「删除对话」
+- **移除工作区**：右键工作区 →「移除工作区（同时删除对话）」；只删除 `<工作区>\.agent-local-deploy\`，不会删除目录里的其他文件
+- **模型选择**：输入框右下角显示当前模型，点击可切换已安装模型
+- **工作区切换**：输入框左下角显示当前工作区，点击可切换
 - **显示思考过程**：勾选后显示 DeepSeek-R1 的 `thinking` 内容（灰色小字）
 - **Markdown 渲染**：回答结束后统一排版标题、粗体/斜体、行内代码、代码块、列表、引用、表格；流式阶段显示原始符号
 - **LaTeX 公式**：`$E=mc^2$`、`$$\frac{a}{b}$$` 等转换为 Unicode 符号显示，不依赖 MathJax/第三方库
 - **输入框**：Enter 发送，Shift+Enter 换行
-- **发送/停止**：生成中按钮变为「停止」，再点一次中断生成
+- **发送/停止**：生成中按钮变为停止方块，再点一次中断生成
 
 ### 快捷键与交互
 
@@ -309,8 +331,11 @@ be684af9917fa78439d576ee5c7611f38fbee5a641e3d2de0c6ad33009377dbe
 |---|---|
 | Enter | 发送 |
 | Shift+Enter | 换行 |
-| 生成中点击「停止」 | 中断本次生成，状态栏显示「已停止」 |
-| 点击标签页 | 部署 / 对话切换 |
+| F2 | 重命名当前对话 |
+| 右键对话 | 重命名 / 删除 |
+| 右键工作区 | 移除工作区（同时删除对话） |
+| 侧边栏滚轮 | 滚动工作区/对话列表 |
+| 点击「部署管理」 | 返回部署页 |
 
 ### 状态栏
 
@@ -391,7 +416,11 @@ Agent-local-deploy.exe [选项]
 {
   "model": "deepseek-r1:7b",
   "show_thinking": false,
-  "save_history": true
+  "save_history": true,
+  "workspaces": [
+    "D:\\projects\\demo"
+  ],
+  "current_workspace": "D:\\projects\\demo"
 }
 ```
 
@@ -399,12 +428,15 @@ Agent-local-deploy.exe [选项]
 |---|---|---|
 | `model` | string | 当前选择/部署的模型 |
 | `show_thinking` | bool | 对话页是否显示思考过程 |
-| `save_history` | bool | 是否把对话保存到 `history\sessions.json` |
+| `save_history` | bool | 是否保存对话到工作区 |
+| `workspaces` | string[] | 用户添加的工作区目录（绝对路径） |
+| `current_workspace` | string | 当前选中的工作区路径 |
 
 说明：
 
-- 修改 `show_thinking` 后重启程序生效；界面上的勾选会立即写回该字段。
-- 配置文件兼容 UTF-8 BOM；缺失时按默认值启动。
+- `save_history` 为 false 时，新对话不写入工作区，但工作区目录和已有对话保留。
+- 工作区列表和当前工作区保存在 `config.json`；对话本体保存在工作区目录里。
+- 旧版 `history\sessions.json` 升级后不再读取，文件保留，避免误删旧数据。
 
 ---
 
@@ -418,7 +450,9 @@ Agent-local-deploy.exe [选项]
 | `models\` | Ollama 模型（blobs/manifests） | 每个模型约等于其 GGUF 大小 |
 | `downloads\ollama.zip` | 运行环境安装包 | 约 1.88GB；成功解压后自动删除 |
 | `downloads\gguf\` | 临时 GGUF | 注册成功后自动删除 |
-| `history\sessions.json` | 历史对话 | 纯文本 JSON，最多 200 个会话 |
+| `<工作区>\.agent-local-deploy\history.json` | 该工作区的对话 | 纯文本 JSON，最多 200 个会话；移除工作区时删除此目录 |
+| `history\sessions.json` | 旧版历史 | 旧版本数据，升级后不再读取，文件保留不删 |
+| `config.json` | 模型、思考过程、工作区列表 | 保存 `workspaces` 和 `current_workspace` |
 | `deploy.log` | 运行日志 | 追加写入，不自动清理 |
 | `selftest.txt` | 自检输出 | `--selftest` 生成 |
 
@@ -678,7 +712,7 @@ num_ctx 4096
 - 输出速度：假服务返回 `eval_count=64`、`eval_duration=1.6s`，状态栏显示 `40.0 token/s（64 tokens）`
 - Markdown 渲染：标题、粗体、斜体、行内代码、代码块、有序/无序列表、引用、表格均按格式显示
 - LaTeX 公式：`$E=mc^2$` → `E=mc²`，希腊字母/求和/积分/集合符号/上下标/根式均正确转换显示
-- 历史对话：发送后写入 `history\sessions.json`；重启后从侧边栏打开可回放 Markdown/LaTeX；继续追问追加到同一会话（2→4 条）
+- 对话：发送后写入当前工作区的 `.agent-local-deploy\history.json`；重启后从左侧列表打开可回放 Markdown/LaTeX；继续追问追加到同一会话
   - 服务未启动时红色错误提示
 - 真实点击：
   - 标签页切换
@@ -800,7 +834,7 @@ MinGW 工具在含中文的绝对路径上可能打不开文件。请使用 `bui
 - 上下文按条数截断，长对话会被 `num_ctx` 截断
 - Markdown 在回答结束后统一渲染，流式生成过程中会短暂显示原始符号
 - LaTeX 只做符号级转换：`\frac` / `\sqrt` 用线性写法，不做分式堆叠、矩阵、多行公式等完整排版
-- 历史对话为本地明文 JSON；多开程序时后保存的窗口可能覆盖先保存的历史
+- 对话数据为工作区目录下的本地明文 JSON；多开程序同时写同一个工作区时，后保存的窗口可能覆盖先保存的对话
 - 历史最多保留 200 个会话、单会话最多 400 条消息，超出后自动裁剪
 - 无自动更新、无多语言、无主题切换
 - 纯 CPU 时速度受硬件限制；7B 在无独显机器上约 5-10 字/秒（视 CPU 而定）
@@ -827,8 +861,8 @@ powershell -File test\test_deploy_install.ps1
 # 对话速度显示（需先启动 fake_ollama.py；会打开临时窗口）
 powershell -File test\test_tps.ps1
 
-# 左侧历史侧边栏展开/收起动画（需先启动 fake_ollama.py）
-powershell -File test\test_sidebar.ps1
+# 工作区/对话列表扫描（需先启动 fake_ollama.py；新 UI 测试脚本待更新）
+# powershell -File test\test_sidebar.ps1
 ```
 
 注意：
@@ -841,7 +875,15 @@ powershell -File test\test_sidebar.ps1
 ## 变更记录
 
 ### 2026-12-06
-- 版本号更新到 V1.1.0 测试版
+- 版本号更新到 V1.2.0 测试版
+- 对话页改为全屏布局：顶部标题栏/标签页在对话页隐藏，左侧工作区侧边栏常驻
+- 工作区改为用户自己选择的目录，不再使用演示名称；支持系统文件夹选择框添加
+- 每个工作区可建多个对话；对话默认用第一句话命名，可右键或 `F2` 重命名
+- 对话按工作区保存到 `<工作区>\.agent-local-deploy\history.json`
+- 移除工作区时删除该工作区的 `.agent-local-deploy` 对话数据，不删除其他文件
+- 侧边栏工作区/对话列表支持滚轮滚动，长列表可完整查看
+- 输入框改为大号圆角输入卡，带工作区/模式/权限/模型选择与圆形发送按钮
+- 对话角色行继续显示具体模型名
 
 ### 2026-12-05
 - 对话角色行改为显示具体模型名（如 `deepseek-r1:1.5b`），不再显示 Agent

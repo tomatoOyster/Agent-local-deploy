@@ -1,0 +1,16 @@
+# 运行时数据
+/ollama/
+/models/
+/downloads/
+deploy.log
+selftest.txt
+
+# 构建产物
+/bin/
+/DeepSeek本地部署.exe
+*.o
+*.res
+
+# IDE
+/.vs/
+*.user

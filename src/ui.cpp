@@ -1,0 +1,1497 @@
+// ui.cpp - Win32 界面（对应新版 Python 卡片式 UI）
+#include "ui.h"
+
+#include "config.h"
+#include "deploy.h"
+#include "ollama.h"
+
+#include <commctrl.h>
+#include <richedit.h>
+#include <shellapi.h>
+
+#include <algorithm>
+#include <cwctype>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <thread>
+
+namespace {
+
+const wchar_t* kMainClass = L"DeepSeekLocalMain";
+const wchar_t* kPanelClass = L"DeepSeekLocalPanel";
+const wchar_t* kProgressClass = L"DeepSeekLocalProgress";
+const UINT kTaskMsg = WM_APP + 1;
+const UINT kProgressSet = WM_APP + 20;
+const UINT kProgressMarquee = WM_APP + 21;
+
+const wchar_t* kFontFace = L"Microsoft YaHei UI";
+
+// 配色（与 Python 版一致）
+const COLORREF kBg = RGB(0xf1, 0xf3, 0xf6);
+const COLORREF kCard = RGB(0xff, 0xff, 0xff);
+const COLORREF kBorder = RGB(0xe2, 0xe6, 0xed);
+const COLORREF kText = RGB(0x1a, 0x1d, 0x21);
+const COLORREF kBody = RGB(0x3d, 0x44, 0x4d);
+const COLORREF kMuted = RGB(0x8a, 0x91, 0x9c);
+const COLORREF kAccent = RGB(0x3b, 0x6c, 0xf5);
+const COLORREF kAccentD = RGB(0x2f, 0x58, 0xcc);
+const COLORREF kOk = RGB(0x15, 0x93, 0x5b);
+const COLORREF kWarn = RGB(0xb5, 0x6a, 0x09);
+const COLORREF kErr = RGB(0xc0, 0x39, 0x2b);
+const COLORREF kBadgeBg = RGB(0xee, 0xf3, 0xff);
+const COLORREF kInputBg = RGB(0xfb, 0xfc, 0xfd);
+const COLORREF kTabBg = RGB(0xe6, 0xea, 0xf1);
+const COLORREF kTabFg = RGB(0x77, 0x80, 0x8c);
+const COLORREF kTrough = RGB(0xe7, 0xeb, 0xf2);
+const COLORREF kThink = RGB(0x9a, 0xa2, 0xad);
+const COLORREF kUserBg = RGB(0xee, 0xf4, 0xff);
+const COLORREF kCheckBorder = RGB(0xc6, 0xcc, 0xd6);
+
+enum ControlId {
+    ID_TAB = 1000,
+    ID_BTN_DEPLOY = 1001,
+    ID_BTN_STOP,
+    ID_BTN_OPEN_MODELS,
+    ID_BTN_OPEN_LOG,
+    ID_CMB_MODEL,
+    ID_CHK_OFFICIAL,
+    ID_CMB_CHAT_MODEL,
+    ID_BTN_REFRESH,
+    ID_BTN_NEW,
+    ID_CHK_THINK,
+    ID_BTN_SEND,
+};
+
+struct PanelStyle {
+    COLORREF bg;
+    bool border;
+};
+
+struct ButtonInfo {
+    int kind = 0;  // 0 次要按钮, 1 主按钮, 2 复选框
+    COLORREF parentBg = kBg;
+};
+
+struct CharFmt {
+    COLORREF color = kBody;
+    COLORREF back = RGB(0, 0, 0);
+    bool hasBack = false;
+    bool bold = false;
+    bool italic = false;
+    const wchar_t* face = kFontFace;
+    int pt = 10;
+};
+
+struct ParaFmt {
+    int left = 0;
+    int right = 0;
+    int before = 0;
+    int after = 0;
+};
+
+HBRUSH Brush(COLORREF c) {
+    static std::map<COLORREF, HBRUSH> cache;
+    auto it = cache.find(c);
+    if (it != cache.end()) return it->second;
+    HBRUSH b = CreateSolidBrush(c);
+    cache[c] = b;
+    return b;
+}
+
+void Fill(HDC dc, const RECT& rc, COLORREF c) { FillRect(dc, &rc, Brush(c)); }
+
+LRESULT CALLBACK PanelProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    auto* style = reinterpret_cast<PanelStyle*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    switch (m) {
+        case WM_NCCREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+            SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+            return TRUE;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc;
+            GetClientRect(h, &rc);
+            Fill(dc, rc, style ? style->bg : kCard);
+            if (style && style->border) {
+                HPEN pen = CreatePen(PS_SOLID, 1, kBorder);
+                HGDIOBJ oldPen = SelectObject(dc, pen);
+                HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                Rectangle(dc, rc.left, rc.top, rc.right, rc.bottom);
+                SelectObject(dc, oldBrush);
+                SelectObject(dc, oldPen);
+                DeleteObject(pen);
+            }
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_NCDESTROY:
+            if (style) {
+                SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+                delete style;
+            }
+            break;
+        case WM_COMMAND:
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN:
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX:
+        case WM_DRAWITEM:
+            return SendMessageW(GetAncestor(h, GA_ROOT), m, w, l);
+        default:
+            break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+struct ProgressState {
+    int pct = 0;
+    bool marquee = false;
+    int phase = 0;
+};
+
+LRESULT CALLBACK ProgressProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    auto* st = reinterpret_cast<ProgressState*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    switch (m) {
+        case WM_NCCREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+            SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+            return TRUE;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc;
+            GetClientRect(h, &rc);
+            Fill(dc, rc, kTrough);
+            if (st) {
+                if (st->marquee) {
+                    int wpx = rc.right - rc.left;
+                    int seg = std::max(30, wpx / 4);
+                    int x = (int)((long long)(wpx + seg) * st->phase / 100) - seg;
+                    RECT f{std::max(0L, (long)x), 0, std::min((long)wpx, (long)(x + seg)),
+                           rc.bottom};
+                    if (f.right > f.left) Fill(dc, f, kAccent);
+                } else if (st->pct > 0) {
+                    RECT f{0, 0, (rc.right - rc.left) * std::min(100, st->pct) / 100, rc.bottom};
+                    Fill(dc, f, kAccent);
+                }
+            }
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_TIMER:
+            if (st && st->marquee) {
+                st->phase = (st->phase + 4) % 100;
+                InvalidateRect(h, nullptr, FALSE);
+            }
+            return 0;
+        case kProgressSet:
+            if (st) {
+                st->pct = (int)w;
+                st->marquee = false;
+                KillTimer(h, 1);
+                InvalidateRect(h, nullptr, FALSE);
+            }
+            return 0;
+        case kProgressMarquee:
+            if (st) {
+                st->marquee = (w != 0);
+                if (st->marquee) {
+                    SetTimer(h, 1, 30, nullptr);
+                } else {
+                    KillTimer(h, 1);
+                }
+                InvalidateRect(h, nullptr, FALSE);
+            }
+            return 0;
+        case WM_NCDESTROY:
+            if (st) {
+                SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+                delete st;
+            }
+            break;
+        default:
+            break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+class App {
+public:
+    explicit App(HINSTANCE inst) : hInst_(inst) {}
+    ~App() = default;
+
+    bool Create();
+    int Run();
+
+private:
+    static LRESULT CALLBACK WndProcStatic(HWND h, UINT m, WPARAM w, LPARAM l);
+    LRESULT WndProc(HWND h, UINT m, WPARAM w, LPARAM l);
+    static LRESULT CALLBACK InputSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
+                                          DWORD_PTR ref);
+
+    int S(int v) const { return MulDiv(v, dpi_, 96); }
+    int Twips(int px) const { return MulDiv(px, 1440, dpi_); }
+
+    void BuildUi();
+    void Layout();
+    void LayoutDeployPage(int w, int h);
+    void LayoutChatPage(int w, int h);
+    HFONT MakeFont(int pt, bool bold, const wchar_t* face);
+    HWND MakePanel(HWND parent, COLORREF bg, bool border, int id = 0);
+    HWND MakeLabel(HWND parent, const wchar_t* text, HFONT font, COLORREF color, COLORREF bg,
+                   DWORD style = SS_LEFT);
+    HWND MakeButton(HWND parent, const wchar_t* text, bool primary, int id, COLORREF parentBg);
+    HWND MakeCheckbox(HWND parent, const wchar_t* text, int id, COLORREF parentBg);
+    HWND MakeCombo(HWND parent, int id);
+    HWND MakeTextArea(HWND parent, const wchar_t* text, bool readOnly, COLORREF bg, int pt,
+                      const wchar_t* face, COLORREF fg);
+    void SetRichPadding(HWND h, int l, int t, int r, int b);
+    void InitRich(HWND h, int pt, const wchar_t* face, COLORREF fg);
+    bool EnsureRichLoaded();
+    int TextWidth(HFONT font, const std::wstring& text);
+    int LineHeight(HFONT font);
+
+    void Post(std::function<void()> task);
+    void Log(const std::wstring& msg, Tag tag = Tag::None);
+    void SetProgress(int pct, const std::wstring& text);
+    void SetStatus(const std::wstring& text);
+    void ApplyRich(HWND h, const std::wstring& text, const CharFmt& cf, bool hasPara,
+                   const ParaFmt& pf);
+
+    void StartDeploy();
+    void StopDeploy();
+    void DeployWorker(ModelSpec spec, bool official);
+    void FinishDeploy(bool ok);
+    void OpenModelsDir();
+    void OpenLogFile();
+    void OnModelChange();
+    void UpdateModelDesc();
+    void SelectComboByText(HWND combo, const std::wstring& text);
+    std::wstring ComboText(HWND combo) const;
+    void SaveCfg();
+
+    void RefreshModels(bool async);
+    void OnSend();
+    void ChatWorker(std::wstring model, std::vector<std::pair<std::string, std::string>> msgs,
+                    bool showThink);
+    void ChatFinish(std::wstring reply, std::wstring err, bool aborted);
+    void ChatUser(const std::wstring& text);
+    void ChatRole();
+    void ChatBot(const std::wstring& chunk, bool first);
+    void ChatThink(const std::wstring& chunk, bool first);
+    void ChatError(const std::wstring& text);
+    void NewChat();
+    void SelectTab(int index);
+    void DrawItem(DRAWITEMSTRUCT* dis);
+    void DrawTab(DRAWITEMSTRUCT* dis);
+
+    void OnEnvCheck();
+    void OnClose();
+    void OnCommand(int id, int code);
+
+    HINSTANCE hInst_ = nullptr;
+    HWND hwnd_ = nullptr;
+    bool built_ = false;
+    int dpi_ = 96;
+
+    HWND hTab_ = nullptr, pageDeploy_ = nullptr, pageChat_ = nullptr;
+    HWND header_ = nullptr, accentBar_ = nullptr, divider_ = nullptr;
+    HWND lblTitle_ = nullptr, lblSub_ = nullptr, lblBadge_ = nullptr, lblStatus_ = nullptr;
+
+    HWND envCard_ = nullptr, envTitle_ = nullptr;
+    HWND capRam_ = nullptr, capGpu_ = nullptr, capOllama_ = nullptr;
+    HWND valRam_ = nullptr, valGpu_ = nullptr, valOllama_ = nullptr;
+    HWND modelCard_ = nullptr, modelTitle_ = nullptr, modelNote_ = nullptr;
+    HWND cmbModel_ = nullptr, lblModelDesc_ = nullptr;
+    HWND btnDeploy_ = nullptr, btnStop_ = nullptr, btnOpenModels_ = nullptr, btnOpenLog_ = nullptr;
+    HWND chkOfficial_ = nullptr;
+    HWND prog_ = nullptr, lblProgress_ = nullptr;
+    HWND logCard_ = nullptr, logTitle_ = nullptr, logNote_ = nullptr, logHost_ = nullptr,
+         log_ = nullptr;
+
+    HWND chatTopCard_ = nullptr, lblChatCap_ = nullptr, cmbChatModel_ = nullptr,
+         btnRefresh_ = nullptr, btnNew_ = nullptr, chkThink_ = nullptr;
+    HWND inputCard_ = nullptr, inputHost_ = nullptr, input_ = nullptr, btnSend_ = nullptr,
+         lblHint_ = nullptr;
+    HWND chatCard_ = nullptr, chat_ = nullptr;
+
+    HFONT f16b_ = nullptr, f11b_ = nullptr, f10_ = nullptr, f10b_ = nullptr, f9_ = nullptr,
+          f9b_ = nullptr, fMono_ = nullptr;
+    std::map<HWND, COLORREF> labelColors_;
+    std::map<HWND, HBRUSH> labelBrushes_;
+    std::map<HWND, bool> rich_;
+    std::map<HWND, ButtonInfo> buttons_;
+    std::map<HWND, bool> checked_;
+    std::wstring richClass_;
+    HMODULE richLib_ = nullptr;
+
+    std::wstring model_;
+    bool showThinking_ = false;
+    bool official_ = false;
+    bool generating_ = false, deploying_ = false;
+    std::wstring chatModelNow_;
+    std::atomic<bool> deployStop_{false}, chatStop_{false};
+    std::vector<std::pair<std::string, std::string>> messages_;
+
+    std::deque<std::function<void()>> tasks_;
+    std::mutex tasksMu_;
+};
+
+// ------------------------------------------------------------------ 基础创建
+
+bool App::EnsureRichLoaded() {
+    if (!richClass_.empty()) return true;
+    richLib_ = LoadLibraryW(L"Msftedit.dll");
+    if (richLib_) {
+        richClass_ = L"RICHEDIT50W";
+        return true;
+    }
+    richLib_ = LoadLibraryW(L"Riched20.dll");
+    if (richLib_) {
+        richClass_ = L"RichEdit20W";
+        return true;
+    }
+    return false;
+}
+
+HFONT App::MakeFont(int pt, bool bold, const wchar_t* face) {
+    return CreateFontW(-MulDiv(pt, dpi_, 72), 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, FALSE, FALSE,
+                       FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
+}
+
+HWND App::MakePanel(HWND parent, COLORREF bg, bool border, int id) {
+    auto* style = new PanelStyle{bg, border};
+    HWND h = CreateWindowExW(0, kPanelClass, L"",
+                             WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0,
+                             0, parent, (HMENU)(INT_PTR)id, hInst_, style);
+    if (!h) delete style;
+    return h;
+}
+
+HWND App::MakeLabel(HWND parent, const wchar_t* text, HFONT font, COLORREF color, COLORREF bg,
+                    DWORD style) {
+    HWND h = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0,
+                             parent, nullptr, hInst_, nullptr);
+    SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
+    labelColors_[h] = color;
+    labelBrushes_[h] = Brush(bg);
+    return h;
+}
+
+HWND App::MakeButton(HWND parent, const wchar_t* text, bool primary, int id, COLORREF parentBg) {
+    HWND h = CreateWindowExW(0, L"BUTTON", text,
+                             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, 0, 0, 0, 0, parent,
+                             (HMENU)(INT_PTR)id, hInst_, nullptr);
+    buttons_[h] = ButtonInfo{primary ? 1 : 0, parentBg};
+    return h;
+}
+
+HWND App::MakeCheckbox(HWND parent, const wchar_t* text, int id, COLORREF parentBg) {
+    HWND h = CreateWindowExW(0, L"BUTTON", text,
+                             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW |
+                                 BS_NOTIFY | WS_TABSTOP,
+                             0, 0, 0, 0, parent, (HMENU)(INT_PTR)id, hInst_, nullptr);
+    buttons_[h] = ButtonInfo{2, parentBg};
+    checked_[h] = false;
+    return h;
+}
+
+HWND App::MakeCombo(HWND parent, int id) {
+    HWND h = CreateWindowExW(0, L"COMBOBOX", nullptr,
+                             WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST | WS_TABSTOP, 0,
+                             0, 0, 0, parent, (HMENU)(INT_PTR)id, hInst_, nullptr);
+    SendMessageW(h, WM_SETFONT, (WPARAM)f10_, TRUE);
+    return h;
+}
+
+void App::InitRich(HWND h, int pt, const wchar_t* face, COLORREF fg) {
+    if (!rich_[h]) return;
+    CHARFORMAT2W cf{};
+    cf.cbSize = sizeof(cf);
+    cf.dwMask = CFM_FACE | CFM_SIZE | CFM_COLOR | CFM_BACKCOLOR;
+    cf.dwEffects = CFE_AUTOBACKCOLOR;
+    wcsncpy_s(cf.szFaceName, face, _TRUNCATE);
+    cf.yHeight = pt * 20;
+    cf.crTextColor = fg;
+    SendMessageW(h, EM_SETCHARFORMAT, SCF_ALL | SCF_DEFAULT, (LPARAM)&cf);
+}
+
+HWND App::MakeTextArea(HWND parent, const wchar_t* text, bool readOnly, COLORREF bg, int pt,
+                       const wchar_t* face, COLORREF fg) {
+    HWND h = nullptr;
+    bool rich = false;
+    if (EnsureRichLoaded()) {
+        h = CreateWindowExW(0, richClass_.c_str(), text,
+                            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY |
+                                ES_NOHIDESEL,
+                            0, 0, 0, 0, parent, nullptr, hInst_, nullptr);
+        rich = (h != nullptr);
+    }
+    if (!h) {
+        h = CreateWindowExW(0, L"EDIT", text,
+                            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY |
+                                ES_NOHIDESEL,
+                            0, 0, 0, 0, parent, nullptr, hInst_, nullptr);
+    }
+    rich_[h] = rich;
+    SendMessageW(h, WM_SETFONT, (WPARAM)(pt >= 10 ? f10_ : f9_), TRUE);
+    if (rich) {
+        SendMessageW(h, EM_SETBKGNDCOLOR, 0, (LPARAM)bg);
+        SendMessageW(h, EM_SETUNDOLIMIT, 0, 0);
+        InitRich(h, pt, face, fg);
+    }
+    return h;
+}
+
+void App::SetRichPadding(HWND h, int l, int t, int r, int b) {
+    RECT rc;
+    GetClientRect(h, &rc);
+    rc.left += l;
+    rc.top += t;
+    rc.right -= r;
+    rc.bottom -= b;
+    SendMessageW(h, EM_SETRECT, 0, (LPARAM)&rc);
+}
+
+int App::TextWidth(HFONT font, const std::wstring& text) {
+    HDC dc = GetDC(hwnd_);
+    HGDIOBJ old = SelectObject(dc, font);
+    SIZE sz{};
+    GetTextExtentPoint32W(dc, text.c_str(), (int)text.size(), &sz);
+    SelectObject(dc, old);
+    ReleaseDC(hwnd_, dc);
+    return sz.cx;
+}
+
+int App::LineHeight(HFONT font) {
+    HDC dc = GetDC(hwnd_);
+    HGDIOBJ old = SelectObject(dc, font);
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    SelectObject(dc, old);
+    ReleaseDC(hwnd_, dc);
+    return tm.tmHeight;
+}
+
+// ------------------------------------------------------------------ 构建 UI
+
+void App::BuildUi() {
+    dpi_ = GetDpiForWindow(hwnd_);
+    if (dpi_ == 0) dpi_ = 96;
+
+    // 类和样式
+    WNDCLASSEXW pc{};
+    pc.cbSize = sizeof(pc);
+    pc.lpfnWndProc = PanelProc;
+    pc.hInstance = hInst_;
+    pc.hbrBackground = nullptr;
+    pc.lpszClassName = kPanelClass;
+    RegisterClassExW(&pc);
+
+    pc.lpfnWndProc = ProgressProc;
+    pc.lpszClassName = kProgressClass;
+    RegisterClassExW(&pc);
+
+    f16b_ = MakeFont(16, true, kFontFace);
+    f11b_ = MakeFont(11, true, kFontFace);
+    f10_ = MakeFont(10, false, kFontFace);
+    f10b_ = MakeFont(10, true, kFontFace);
+    f9_ = MakeFont(9, false, kFontFace);
+    f9b_ = MakeFont(9, true, kFontFace);
+    fMono_ = MakeFont(9, false, L"Consolas");
+
+    // ---------------- 顶部标题栏
+    header_ = MakePanel(hwnd_, kCard, false);
+    accentBar_ = MakePanel(header_, kAccent, false);
+    lblTitle_ = MakeLabel(header_, kAppTitle, f16b_, kText, kCard);
+    lblSub_ = MakeLabel(header_, L"自动装环境 · 模型存本地 · 对话不出本机", f9_, kMuted, kCard);
+    lblBadge_ = MakeLabel(header_, L"本地运行", f9_, kAccent, kBadgeBg, SS_CENTER);
+    divider_ = MakePanel(hwnd_, kBorder, false);
+
+    lblStatus_ = MakeLabel(hwnd_, L"", f9_, kMuted, kBg);
+
+    // ---------------- 标签页
+    hTab_ = CreateWindowExW(0, WC_TABCONTROLW, nullptr,
+                            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TCS_TABS |
+                                TCS_OWNERDRAWFIXED | TCS_FIXEDWIDTH | TCS_FOCUSNEVER,
+                            0, 0, 0, 0, hwnd_, (HMENU)(INT_PTR)ID_TAB, hInst_, nullptr);
+    SendMessageW(hTab_, WM_SETFONT, (WPARAM)f10_, TRUE);
+    TCITEMW item{};
+    item.mask = TCIF_TEXT;
+    item.pszText = (LPWSTR)L"部署";
+    TabCtrl_InsertItem(hTab_, 0, &item);
+    item.pszText = (LPWSTR)L"对话";
+    TabCtrl_InsertItem(hTab_, 1, &item);
+    int tabW = std::max(TextWidth(f10_, L"部署"), TextWidth(f10_, L"对话")) + S(52);
+    int tabH = LineHeight(f10_) + S(18);
+    TabCtrl_SetItemSize(hTab_, tabW, tabH);
+
+    pageDeploy_ = MakePanel(hTab_, kBg, false);
+    pageChat_ = MakePanel(hTab_, kBg, false);
+
+    // ---------------- 部署页
+    envCard_ = MakePanel(pageDeploy_, kCard, true);
+    envTitle_ = MakeLabel(envCard_, L"运 行 环 境", f9b_, kMuted, kCard);
+    capRam_ = MakeLabel(envCard_, L"内存", f9_, kMuted, kCard);
+    capGpu_ = MakeLabel(envCard_, L"显卡", f9_, kMuted, kCard);
+    capOllama_ = MakeLabel(envCard_, L"运行环境", f9_, kMuted, kCard);
+    valRam_ = MakeLabel(envCard_, L"检测中…", f11b_, kText, kCard);
+    valGpu_ = MakeLabel(envCard_, L"检测中…", f11b_, kText, kCard);
+    valOllama_ = MakeLabel(envCard_, L"检测中…", f11b_, kText, kCard);
+
+    modelCard_ = MakePanel(pageDeploy_, kCard, true);
+    modelTitle_ = MakeLabel(modelCard_, L"选 择 模 型", f9b_, kMuted, kCard);
+    modelNote_ = MakeLabel(modelCard_, L"下载到 models 文件夹，不占 C 盘", f9_, kMuted, kCard,
+                           SS_RIGHT);
+    cmbModel_ = MakeCombo(modelCard_, ID_CMB_MODEL);
+    for (const auto& spec : ModelSpecs())
+        SendMessageW(cmbModel_, CB_ADDSTRING, 0, (LPARAM)spec.name.c_str());
+    lblModelDesc_ = MakeLabel(modelCard_, L"", f9_, kBody, kCard);
+
+    btnDeploy_ = MakeButton(pageDeploy_, L"一键部署", true, ID_BTN_DEPLOY, kBg);
+    btnStop_ = MakeButton(pageDeploy_, L"停止", false, ID_BTN_STOP, kBg);
+    EnableWindow(btnStop_, FALSE);
+    btnOpenModels_ = MakeButton(pageDeploy_, L"打开模型目录", false, ID_BTN_OPEN_MODELS, kBg);
+    btnOpenLog_ = MakeButton(pageDeploy_, L"查看日志", false, ID_BTN_OPEN_LOG, kBg);
+    chkOfficial_ = MakeCheckbox(pageDeploy_, L"模型走官方源", ID_CHK_OFFICIAL, kBg);
+
+    prog_ = CreateWindowExW(0, kProgressClass, L"", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0,
+                            pageDeploy_, nullptr, hInst_, new ProgressState());
+    lblProgress_ = MakeLabel(pageDeploy_, L"就绪", f9_, kMuted, kBg);
+
+    logCard_ = MakePanel(pageDeploy_, kCard, true);
+    logTitle_ = MakeLabel(logCard_, L"运 行 日 志", f9b_, kMuted, kCard);
+    logNote_ = MakeLabel(logCard_, L"出问题看这里", f9_, kMuted, kCard, SS_RIGHT);
+    logHost_ = MakePanel(logCard_, kInputBg, true);
+    log_ = MakeTextArea(logHost_, L"", true, kInputBg, 9, L"Consolas", kBody);
+
+    // ---------------- 对话页
+    chatTopCard_ = MakePanel(pageChat_, kCard, true);
+    lblChatCap_ = MakeLabel(chatTopCard_, L"模型", f9_, kMuted, kCard);
+    cmbChatModel_ = MakeCombo(chatTopCard_, ID_CMB_CHAT_MODEL);
+    btnRefresh_ = MakeButton(chatTopCard_, L"刷新", false, ID_BTN_REFRESH, kCard);
+    btnNew_ = MakeButton(chatTopCard_, L"新对话", false, ID_BTN_NEW, kCard);
+    chkThink_ = MakeCheckbox(chatTopCard_, L"显示思考过程", ID_CHK_THINK, kCard);
+
+    chatCard_ = MakePanel(pageChat_, kCard, true);
+    chat_ = MakeTextArea(chatCard_, L"", true, kCard, 10, kFontFace, kBody);
+
+    inputCard_ = MakePanel(pageChat_, kCard, true);
+    inputHost_ = MakePanel(inputCard_, kInputBg, true);
+    input_ = CreateWindowExW(0, L"EDIT", L"",
+                             WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | WS_TABSTOP, 0,
+                             0, 0, 0, inputHost_, nullptr, hInst_, nullptr);
+    SendMessageW(input_, WM_SETFONT, (WPARAM)f10_, TRUE);
+    SetWindowSubclass(input_, InputSubclass, 1, (DWORD_PTR)this);
+    btnSend_ = MakeButton(inputCard_, L"发送", true, ID_BTN_SEND, kCard);
+    lblHint_ = MakeLabel(inputCard_, L"Enter 发送 · Shift+Enter 换行 · 回答由本机模型生成，请自行甄别",
+                         f9_, kMuted, kCard);
+
+    Config cfg = LoadConfig();
+    model_ = cfg.model;
+    showThinking_ = cfg.showThinking;
+    checked_[chkThink_] = showThinking_;
+    InvalidateRect(chkThink_, nullptr, TRUE);
+    if (!model_.empty()) SelectComboByText(cmbModel_, model_);
+    UpdateModelDesc();
+    SetWindowTextW(lblStatus_, (L"模型目录：" + Paths::Models().wstring()).c_str());
+
+    built_ = true;
+    Layout();
+    SelectTab(0);
+}
+
+void App::SelectComboByText(HWND combo, const std::wstring& text) {
+    int count = (int)SendMessageW(combo, CB_GETCOUNT, 0, 0);
+    for (int i = 0; i < count; ++i) {
+        wchar_t buf[512] = {};
+        SendMessageW(combo, CB_GETLBTEXT, i, (LPARAM)buf);
+        if (text == buf) {
+            SendMessageW(combo, CB_SETCURSEL, i, 0);
+            InvalidateRect(combo, nullptr, TRUE);
+            return;
+        }
+    }
+}
+
+std::wstring App::ComboText(HWND combo) const {
+    wchar_t buf[512] = {};
+    GetWindowTextW(combo, buf, 512);
+    return Trim(buf);
+}
+
+void App::UpdateModelDesc() {
+    const ModelSpec* spec = SpecOf(model_);
+    std::wstring desc;
+    if (spec) {
+        desc = Format(L"%s · 约 %sGB · 建议 %dGB 内存 · %s", spec->desc.c_str(),
+                      SizeText(*spec).c_str(), spec->ram, spec->note.c_str());
+    }
+    SetWindowTextW(lblModelDesc_, desc.c_str());
+}
+
+void App::SaveCfg() { SaveConfig({model_, showThinking_}); }
+
+// ------------------------------------------------------------------ 布局
+
+void App::Layout() {
+    if (!built_ || !hwnd_) return;
+    RECT rc;
+    GetClientRect(hwnd_, &rc);
+    int cx = rc.right, cy = rc.bottom;
+
+    int headerH = S(68);
+    SetWindowPos(header_, nullptr, 0, 0, cx, headerH, SWP_NOZORDER);
+    SetWindowPos(accentBar_, nullptr, 0, 0, S(4), headerH, SWP_NOZORDER);
+    SetWindowPos(lblTitle_, nullptr, S(20), S(12), cx - S(40), S(26), SWP_NOZORDER);
+    SetWindowPos(lblSub_, nullptr, S(20), S(40), cx - S(200), S(16), SWP_NOZORDER);
+    SetWindowPos(lblBadge_, nullptr, cx - S(18) - S(72), S(21), S(72), S(24), SWP_NOZORDER);
+    SetWindowPos(divider_, nullptr, 0, headerH, cx, 1, SWP_NOZORDER);
+
+    int statusH = S(15);
+    int statusY = cy - S(10) - statusH;
+    SetWindowPos(lblStatus_, nullptr, S(20), statusY, cx - S(40), statusH, SWP_NOZORDER);
+
+    int tabY = headerH + 1 + S(6);
+    int tabH = statusY - S(8) - tabY;
+    if (tabH < S(120)) tabH = S(120);
+    SetWindowPos(hTab_, nullptr, S(18), tabY, cx - S(36), tabH, SWP_NOZORDER);
+
+    RECT pr;
+    GetClientRect(hTab_, &pr);
+    TabCtrl_AdjustRect(hTab_, FALSE, &pr);
+    int pw = pr.right - pr.left;
+    int ph = pr.bottom - pr.top;
+    SetWindowPos(pageDeploy_, nullptr, pr.left, pr.top, pw, ph, SWP_NOZORDER);
+    SetWindowPos(pageChat_, nullptr, pr.left, pr.top, pw, ph, SWP_NOZORDER);
+
+    LayoutDeployPage(pw, ph);
+    LayoutChatPage(pw, ph);
+}
+
+void App::LayoutDeployPage(int w, int h) {
+    const int pad = S(18);
+
+    int envH = S(92);
+    SetWindowPos(envCard_, nullptr, 0, S(14), w, envH, SWP_NOZORDER);
+    SetWindowPos(envTitle_, nullptr, pad, S(14), w - pad * 2, S(18), SWP_NOZORDER);
+    int colW0 = (w - pad * 2) * 22 / 100;
+    int colW1 = (w - pad * 2) * 50 / 100;
+    int colW2 = (w - pad * 2) - colW0 - colW1;
+    int colXs[3] = {pad, pad + colW0, pad + colW0 + colW1};
+    int colWs[3] = {colW0 - S(10), colW1 - S(10), colW2 - S(10)};
+    HWND caps[] = {capRam_, capGpu_, capOllama_};
+    HWND vals[] = {valRam_, valGpu_, valOllama_};
+    for (int i = 0; i < 3; ++i) {
+        SetWindowPos(caps[i], nullptr, colXs[i], S(42), colWs[i], S(16), SWP_NOZORDER);
+        SetWindowPos(vals[i], nullptr, colXs[i], S(62), colWs[i], S(20), SWP_NOZORDER);
+    }
+
+    int modelY = S(14) + envH + S(12);
+    int modelH = S(114);
+    SetWindowPos(modelCard_, nullptr, 0, modelY, w, modelH, SWP_NOZORDER);
+    SetWindowPos(modelTitle_, nullptr, pad, S(14), w / 2, S(18), SWP_NOZORDER);
+    SetWindowPos(modelNote_, nullptr, w - pad - S(260), S(14), S(260), S(18), SWP_NOZORDER);
+    SetWindowPos(cmbModel_, nullptr, pad, S(40), S(210), S(200), SWP_NOZORDER);
+    SetWindowPos(lblModelDesc_, nullptr, pad, S(78), w - pad * 2, S(28), SWP_NOZORDER);
+
+    int btnY = modelY + modelH + S(14);
+    int btnH = S(36);
+    int bx = 0;
+    int wDeploy = TextWidth(f10b_, L"一键部署") + S(36);
+    SetWindowPos(btnDeploy_, nullptr, bx, btnY, wDeploy, btnH, SWP_NOZORDER);
+    bx += wDeploy + S(8);
+    int wStop = TextWidth(f10_, L"停止") + S(36);
+    SetWindowPos(btnStop_, nullptr, bx, btnY, wStop, btnH, SWP_NOZORDER);
+    bx += wStop + S(8);
+    int wModels = TextWidth(f10_, L"打开模型目录") + S(36);
+    SetWindowPos(btnOpenModels_, nullptr, bx, btnY, wModels, btnH, SWP_NOZORDER);
+    bx += wModels + S(8);
+    int wLog = TextWidth(f10_, L"查看日志") + S(36);
+    SetWindowPos(btnOpenLog_, nullptr, bx, btnY, wLog, btnH, SWP_NOZORDER);
+    int chkW = TextWidth(f9_, L"模型走官方源") + S(30);
+    SetWindowPos(chkOfficial_, nullptr, w - chkW - S(2), btnY + S(3), chkW, S(30),
+                 SWP_NOZORDER);
+
+    int progY = btnY + btnH + S(14);
+    SetWindowPos(prog_, nullptr, 0, progY, w, S(7), SWP_NOZORDER);
+    SetWindowPos(lblProgress_, nullptr, 0, progY + S(7) + S(7), w, S(15), SWP_NOZORDER);
+
+    int logY = progY + S(7) + S(7) + S(15) + S(14);
+    int logH = h - logY - S(2);
+    if (logH < S(120)) logH = S(120);
+    SetWindowPos(logCard_, nullptr, 0, logY, w, logH, SWP_NOZORDER);
+    SetWindowPos(logTitle_, nullptr, pad, S(14), w / 2, S(18), SWP_NOZORDER);
+    SetWindowPos(logNote_, nullptr, w - pad - S(160), S(14), S(160), S(18), SWP_NOZORDER);
+    int hostY = S(42);
+    int hostH = logH - hostY - S(14);
+    SetWindowPos(logHost_, nullptr, S(14), hostY, w - S(28), hostH, SWP_NOZORDER);
+    SetWindowPos(log_, nullptr, S(1), S(1), w - S(30), hostH - S(2), SWP_NOZORDER);
+    SetRichPadding(log_, S(10), S(8), S(8), S(6));
+}
+
+void App::LayoutChatPage(int w, int h) {
+    int topH = S(56);
+    SetWindowPos(chatTopCard_, nullptr, 0, S(14), w, topH, SWP_NOZORDER);
+    int comboY = (topH - S(30)) / 2;
+    SetWindowPos(lblChatCap_, nullptr, S(16), comboY + S(7), S(36), S(16), SWP_NOZORDER);
+    SetWindowPos(cmbChatModel_, nullptr, S(56), comboY, S(200), S(200), SWP_NOZORDER);
+    int bx = S(56) + S(200) + S(10);
+    int wRefresh = TextWidth(f10_, L"刷新") + S(36);
+    SetWindowPos(btnRefresh_, nullptr, bx, comboY, wRefresh, S(30), SWP_NOZORDER);
+    bx += wRefresh + S(8);
+    int wNew = TextWidth(f10_, L"新对话") + S(36);
+    SetWindowPos(btnNew_, nullptr, bx, comboY, wNew, S(30), SWP_NOZORDER);
+    int wThink = TextWidth(f9_, L"显示思考过程") + S(30);
+    SetWindowPos(chkThink_, nullptr, w - wThink - S(16), comboY, wThink, S(30), SWP_NOZORDER);
+
+    int inputH = S(130);
+    int inputY = h - inputH;
+    SetWindowPos(inputCard_, nullptr, 0, inputY, w, inputH, SWP_NOZORDER);
+    int innerX = S(14), innerY = S(12);
+    int sendW = TextWidth(f10b_, L"发送") + S(36);
+    int inputW = w - innerX * 2 - sendW - S(10);
+    SetWindowPos(inputHost_, nullptr, innerX, innerY, inputW, S(68), SWP_NOZORDER);
+    SetWindowPos(input_, nullptr, S(1), S(1), inputW - S(2), S(66), SWP_NOZORDER);
+    SetRichPadding(input_, S(12), S(10), S(12), S(8));
+    SetWindowPos(btnSend_, nullptr, innerX + inputW + S(10), innerY, sendW, S(68), SWP_NOZORDER);
+    SetWindowPos(lblHint_, nullptr, innerX, innerY + S(68) + S(9), w - innerX * 2, S(15),
+                 SWP_NOZORDER);
+
+    int chatY = S(14) + topH + S(12);
+    int chatH = inputY - S(12) - chatY;
+    if (chatH < S(100)) chatH = S(100);
+    SetWindowPos(chatCard_, nullptr, 0, chatY, w, chatH, SWP_NOZORDER);
+    SetWindowPos(chat_, nullptr, S(6), S(6), w - S(12), chatH - S(12), SWP_NOZORDER);
+    SetRichPadding(chat_, S(12), S(10), S(10), S(8));
+}
+
+// ------------------------------------------------------------------ 通用
+
+void App::Post(std::function<void()> task) {
+    {
+        std::lock_guard<std::mutex> lk(tasksMu_);
+        tasks_.push_back(std::move(task));
+    }
+    if (hwnd_) PostMessageW(hwnd_, kTaskMsg, 0, 0);
+}
+
+void App::Log(const std::wstring& msg, Tag tag) {
+    std::wstring line = L"[" + NowHms() + L"] " + msg;
+    AppendLogFile(line);
+    COLORREF color = kBody;
+    if (tag == Tag::Ok) color = kOk;
+    else if (tag == Tag::Warn) color = kWarn;
+    else if (tag == Tag::Err) color = kErr;
+    CharFmt cf;
+    cf.color = color;
+    cf.face = L"Consolas";
+    cf.pt = 9;
+    Post([this, line, cf] {
+        ApplyRich(log_, line + L"\n", cf, false, ParaFmt{});
+    });
+}
+
+void App::SetProgress(int pct, const std::wstring& text) {
+    Post([this, pct, text] {
+        if (pct < 0) {
+            SendMessageW(prog_, kProgressMarquee, TRUE, 0);
+        } else {
+            SendMessageW(prog_, kProgressMarquee, FALSE, 0);
+            SendMessageW(prog_, kProgressSet, (WPARAM)std::max(0, std::min(100, pct)), 0);
+        }
+        if (!text.empty()) SetWindowTextW(lblProgress_, text.c_str());
+    });
+}
+
+void App::SetStatus(const std::wstring& text) {
+    Post([this, text] { SetWindowTextW(lblStatus_, text.c_str()); });
+}
+
+void App::ApplyRich(HWND h, const std::wstring& text, const CharFmt& cf, bool hasPara,
+                    const ParaFmt& pf) {
+    if (!h || text.empty()) return;
+    bool rich = rich_[h];
+    SendMessageW(h, EM_SETREADONLY, FALSE, 0);
+    int len = GetWindowTextLengthW(h);
+    SendMessageW(h, EM_SETSEL, len, len);
+    if (rich && hasPara) {
+        PARAFORMAT2 para{};
+        para.cbSize = sizeof(para);
+        para.dwMask = PFM_STARTINDENT | PFM_RIGHTINDENT | PFM_SPACEBEFORE | PFM_SPACEAFTER;
+        para.dxStartIndent = Twips(pf.left);
+        para.dxRightIndent = Twips(pf.right);
+        para.dySpaceBefore = Twips(pf.before);
+        para.dySpaceAfter = Twips(pf.after);
+        SendMessageW(h, EM_SETPARAFORMAT, 0, (LPARAM)&para);
+    }
+    if (rich) {
+        CHARFORMAT2W c{};
+        c.cbSize = sizeof(c);
+        c.dwMask = CFM_COLOR | CFM_BOLD | CFM_ITALIC | CFM_FACE | CFM_SIZE | CFM_BACKCOLOR;
+        c.crTextColor = cf.color;
+        c.crBackColor = cf.back;
+        c.dwEffects = (cf.bold ? CFE_BOLD : 0) | (cf.italic ? CFE_ITALIC : 0) |
+                      (cf.hasBack ? 0 : CFE_AUTOBACKCOLOR);
+        wcsncpy_s(c.szFaceName, cf.face, _TRUNCATE);
+        c.yHeight = cf.pt * 20;
+        SendMessageW(h, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&c);
+    }
+    SendMessageW(h, EM_REPLACESEL, FALSE, (LPARAM)text.c_str());
+    int end = GetWindowTextLengthW(h);
+    SendMessageW(h, EM_SETSEL, end, end);
+    SendMessageW(h, EM_SCROLLCARET, 0, 0);
+    SendMessageW(h, EM_SETREADONLY, TRUE, 0);
+}
+
+// ------------------------------------------------------------------ 绘制
+
+void App::DrawTab(DRAWITEMSTRUCT* dis) {
+    bool selected = (dis->itemState & ODS_SELECTED) != 0;
+    Fill(dis->hDC, dis->rcItem, selected ? kCard : kTabBg);
+    wchar_t buf[64] = {};
+    TCITEMW item{};
+    item.mask = TCIF_TEXT;
+    item.pszText = buf;
+    item.cchTextMax = 64;
+    TabCtrl_GetItem(hTab_, (int)dis->itemID, &item);
+    SetBkMode(dis->hDC, TRANSPARENT);
+    SetTextColor(dis->hDC, selected ? kAccent : kTabFg);
+    SelectObject(dis->hDC, f10_);
+    DrawTextW(dis->hDC, buf, -1, &dis->rcItem,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
+void App::DrawItem(DRAWITEMSTRUCT* dis) {
+    if (dis->CtlType == ODT_TAB && dis->CtlID == ID_TAB) {
+        DrawTab(dis);
+        return;
+    }
+    auto it = buttons_.find(dis->hwndItem);
+    if (it == buttons_.end() || dis->CtlType != ODT_BUTTON) return;
+    ButtonInfo info = it->second;
+    HDC dc = dis->hDC;
+    RECT rc = dis->rcItem;
+    bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+    bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+    wchar_t text[256] = {};
+    GetWindowTextW(dis->hwndItem, text, 256);
+
+    if (info.kind == 2) {
+        Fill(dc, rc, info.parentBg);
+        int box = S(15);
+        RECT br{rc.left, rc.top + (rc.bottom - rc.top - box) / 2, rc.left + box,
+                rc.top + (rc.bottom - rc.top - box) / 2 + box};
+        bool checked = checked_[dis->hwndItem];
+        HPEN pen = CreatePen(PS_SOLID, 1, checked ? kAccent : kCheckBorder);
+        HGDIOBJ oldPen = SelectObject(dc, pen);
+        if (checked) {
+            HGDIOBJ oldBrush = SelectObject(dc, Brush(kAccent));
+            Rectangle(dc, br.left, br.top, br.right, br.bottom);
+            SelectObject(dc, oldBrush);
+            HPEN check = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+            SelectObject(dc, check);
+            MoveToEx(dc, br.left + S(4), br.top + S(8), nullptr);
+            LineTo(dc, br.left + S(7), br.top + S(11));
+            LineTo(dc, br.left + S(11), br.top + S(4));
+            DeleteObject(check);
+        } else {
+            HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            Rectangle(dc, br.left, br.top, br.right, br.bottom);
+            SelectObject(dc, oldBrush);
+        }
+        SelectObject(dc, oldPen);
+        DeleteObject(pen);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, kMuted);
+        SelectObject(dc, f9_);
+        RECT tr = rc;
+        tr.left = br.right + S(7);
+        DrawTextW(dc, text, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        return;
+    }
+
+    COLORREF bg = info.kind == 1 ? (pressed ? kAccentD : kAccent)
+                                 : (pressed ? RGB(0xe1, 0xe6, 0xee) : RGB(0xed, 0xf0, 0xf5));
+    Fill(dc, rc, bg);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, info.kind == 1 ? RGB(255, 255, 255)
+                                    : (disabled ? RGB(0xae, 0xb5, 0xc0) : kBody));
+    SelectObject(dc, info.kind == 1 ? f10b_ : f10_);
+    DrawTextW(dc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
+// ------------------------------------------------------------------ 部署
+
+void App::OnModelChange() {
+    model_ = ComboText(cmbModel_);
+    UpdateModelDesc();
+    if (!model_.empty()) SelectComboByText(cmbChatModel_, model_);
+    SaveCfg();
+}
+
+void App::StartDeploy() {
+    if (deploying_) return;
+    const ModelSpec* spec = SpecOf(model_);
+    if (!spec) {
+        Log(L"请先选择模型", Tag::Warn);
+        return;
+    }
+
+    deployStop_ = false;
+    deploying_ = true;
+    SetWindowTextW(btnDeploy_, L"部署中…");
+    InvalidateRect(btnDeploy_, nullptr, TRUE);
+    EnableWindow(btnDeploy_, FALSE);
+    EnableWindow(btnStop_, TRUE);
+    InvalidateRect(btnStop_, nullptr, TRUE);
+    SetProgress(0, L"准备中…");
+    Log(std::wstring(46, L'='), Tag::None);
+    Log(L"开始部署：" + spec->name, Tag::None);
+
+    ModelSpec copy = *spec;
+    std::thread([this, copy] { DeployWorker(copy, official_); }).detach();
+}
+
+void App::StopDeploy() {
+    deployStop_ = true;
+    Log(L"已请求停止，正在中断…", Tag::Warn);
+}
+
+void App::DeployWorker(ModelSpec spec, bool official) {
+    bool ok = false;
+    try {
+        DeployPipeline(
+            spec, [this](const std::wstring& m, Tag t) { Log(m, t); }, deployStop_,
+            [this](int p, const std::wstring& t) { SetProgress(p, t); }, official);
+        Log(Format(L"部署完成，可以切到“对话”页使用 %s", spec.name.c_str()), Tag::Ok);
+        RefreshModels(false);
+        Post([this] { SelectTab(1); });
+        ok = true;
+    } catch (Interrupted&) {
+        Log(L"任务已停止", Tag::Warn);
+        SetProgress(0, L"已停止");
+    } catch (AppError& e) {
+        Log(L"部署失败：" + e.msg, Tag::Err);
+        SetProgress(0, L"部署失败，详见日志");
+    } catch (std::exception& e) {
+        Log(L"部署失败：" + U82W(e.what()), Tag::Err);
+        SetProgress(0, L"部署失败，详见日志");
+    }
+    Post([this, ok] { FinishDeploy(ok); });
+}
+
+void App::FinishDeploy(bool ok) {
+    deploying_ = false;
+    EnableWindow(btnDeploy_, TRUE);
+    SetWindowTextW(btnDeploy_, L"一键部署");
+    InvalidateRect(btnDeploy_, nullptr, TRUE);
+    EnableWindow(btnStop_, FALSE);
+    InvalidateRect(btnStop_, nullptr, TRUE);
+    if (ok) {
+        SetWindowTextW(
+            lblStatus_,
+            Format(L"服务已就绪 · 模型：%s · 目录：%s", model_.c_str(),
+                   Paths::Models().wstring().c_str())
+                .c_str());
+    }
+}
+
+void App::OpenModelsDir() {
+    try {
+        EnsureDir(Paths::Models());
+        ShellExecuteW(nullptr, L"open", Paths::Models().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } catch (...) {
+        Log(L"打开目录失败", Tag::Err);
+    }
+}
+
+void App::OpenLogFile() {
+    if (!FileExists(Paths::LogFile())) {
+        FILE* f = _wfopen(Paths::LogFile().c_str(), L"wb");
+        if (f) {
+            std::string text = W2U8(L"暂无日志\n");
+            fwrite(text.data(), 1, text.size(), f);
+            fclose(f);
+        }
+    }
+    ShellExecuteW(nullptr, L"open", Paths::LogFile().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void App::SelectTab(int index) {
+    if (index < 0) index = 0;
+    TabCtrl_SetCurSel(hTab_, index);
+    ShowWindow(pageDeploy_, index == 0 ? SW_SHOW : SW_HIDE);
+    ShowWindow(pageChat_, index == 1 ? SW_SHOW : SW_HIDE);
+    InvalidateRect(hTab_, nullptr, FALSE);
+    if (index == 1) SetFocus(input_);
+}
+
+// ------------------------------------------------------------------ 对话
+
+void App::RefreshModels(bool async) {
+    if (async) {
+        std::thread([this] { RefreshModels(false); }).detach();
+        return;
+    }
+    if (!Ollama::ApiAlive()) return;
+    std::vector<Ollama::ModelInfo> infos = Ollama::ListModelInfos();
+    if (infos.empty()) return;
+
+    Post([this, infos] {
+        std::wstring current = ComboText(cmbChatModel_);
+        SendMessageW(cmbChatModel_, CB_RESETCONTENT, 0, 0);
+        for (const auto& m : infos)
+            SendMessageW(cmbChatModel_, CB_ADDSTRING, 0, (LPARAM)m.name.c_str());
+
+        int sel = -1;
+        for (size_t i = 0; i < infos.size(); ++i) {
+            if (infos[i].name == current) {
+                sel = (int)i;
+                break;
+            }
+        }
+        if (sel < 0) {
+            for (size_t i = 0; i < infos.size(); ++i) {
+                if (infos[i].name == model_) {
+                    sel = (int)i;
+                    break;
+                }
+            }
+        }
+        if (sel < 0) {
+            uint64_t best = UINT64_MAX;
+            for (size_t i = 0; i < infos.size(); ++i) {
+                std::wstring lower = infos[i].name;
+                std::transform(lower.begin(), lower.end(), lower.begin(),
+                               [](wchar_t c) { return (wchar_t)::towlower(c); });
+                if (lower.find(L"deepseek") != std::wstring::npos && infos[i].size < best) {
+                    best = infos[i].size;
+                    sel = (int)i;
+                }
+            }
+            if (sel < 0) {
+                best = UINT64_MAX;
+                for (size_t i = 0; i < infos.size(); ++i) {
+                    if (infos[i].size < best) {
+                        best = infos[i].size;
+                        sel = (int)i;
+                    }
+                }
+            }
+        }
+        if (sel < 0) sel = 0;
+        SendMessageW(cmbChatModel_, CB_SETCURSEL, (WPARAM)sel, 0);
+        InvalidateRect(cmbChatModel_, nullptr, TRUE);
+
+        std::vector<std::wstring> names;
+        for (const auto& m : infos) names.push_back(m.name);
+        Log(L"已安装模型：" + Join(names, L", "), Tag::None);
+    });
+}
+
+void App::NewChat() {
+    messages_.clear();
+    SendMessageW(chat_, EM_SETREADONLY, FALSE, 0);
+    SetWindowTextW(chat_, L"");
+    SendMessageW(chat_, EM_SETREADONLY, TRUE, 0);
+    SetFocus(input_);
+}
+
+void App::ChatUser(const std::wstring& text) {
+    CharFmt base;
+    base.color = kBody;
+    Post([this, base] { ApplyRich(chat_, L"\n", base, false, ParaFmt{}); });
+    CharFmt cf;
+    cf.color = kAccentD;
+    cf.back = kUserBg;
+    cf.hasBack = true;
+    cf.bold = true;
+    cf.pt = 10;
+    ParaFmt pf{12, 12, 8, 8};
+    Post([this, text, cf, pf] { ApplyRich(chat_, L"你：" + text + L" ", cf, true, pf); });
+}
+
+void App::ChatRole() {
+    CharFmt base;
+    base.color = kBody;
+    Post([this, base] { ApplyRich(chat_, L"\n", base, false, ParaFmt{}); });
+    CharFmt cf;
+    cf.color = kMuted;
+    cf.bold = true;
+    cf.pt = 9;
+    ParaFmt pf{0, 0, 6, 2};
+    Post([this, cf, pf] { ApplyRich(chat_, L"DeepSeek\n", cf, true, pf); });
+}
+
+void App::ChatBot(const std::wstring& chunk, bool first) {
+    CharFmt cf;
+    cf.color = kText;
+    cf.pt = 10;
+    ParaFmt pf{2, 2, 0, 6};
+    Post([this, chunk, cf, first, pf] { ApplyRich(chat_, chunk, cf, first, pf); });
+}
+
+void App::ChatThink(const std::wstring& chunk, bool first) {
+    CharFmt cf;
+    cf.color = kThink;
+    cf.pt = 9;
+    ParaFmt pf{6, 6, 0, 3};
+    Post([this, chunk, cf, first, pf] { ApplyRich(chat_, chunk, cf, first, pf); });
+}
+
+void App::ChatError(const std::wstring& text) {
+    CharFmt cf;
+    cf.color = kErr;
+    cf.pt = 10;
+    Post([this, text, cf] { ApplyRich(chat_, text, cf, false, ParaFmt{}); });
+}
+
+void App::OnSend() {
+    if (generating_) {
+        chatStop_ = true;
+        return;
+    }
+    std::wstring text;
+    {
+        int len = GetWindowTextLengthW(input_);
+        text.resize((size_t)len + 1);
+        GetWindowTextW(input_, text.data(), len + 1);
+        text.resize((size_t)len);
+    }
+    text = Trim(text);
+    if (text.empty()) return;
+
+    std::wstring model = ComboText(cmbChatModel_);
+    if (model.empty()) model = model_;
+    if (model.empty()) {
+        ChatError(L"\n[提示] 还没有可用模型，请先到“部署”页完成一键部署。\n\n");
+        return;
+    }
+
+    SetWindowTextW(input_, L"");
+    ChatUser(text);
+    ChatRole();
+
+    messages_.emplace_back("user", W2U8(text));
+    if (messages_.size() > 20) {
+        messages_.erase(messages_.begin(), messages_.begin() + (messages_.size() - 20));
+    }
+
+    chatStop_ = false;
+    generating_ = true;
+    chatModelNow_ = model;
+    SetWindowTextW(btnSend_, L"停止");
+    InvalidateRect(btnSend_, nullptr, TRUE);
+    SetStatus(Format(L"正在生成…（%s）", model.c_str()));
+
+    auto msgs = messages_;
+    bool showThink = showThinking_;
+    std::thread([this, model, msgs, showThink] { ChatWorker(model, msgs, showThink); }).detach();
+}
+
+void App::ChatWorker(std::wstring model, std::vector<std::pair<std::string, std::string>> msgs,
+                     bool showThink) {
+    std::string acc;
+    std::wstring err;
+    bool aborted = false;
+    bool firstContent = true;
+    bool firstThink = true;
+    bool thinkShown = false;
+    try {
+        Ollama::ChatStream(
+            model, msgs, showThink,
+            [&](const std::string& chunk) {
+                std::string c = chunk;
+                if (acc.empty()) {
+                    size_t p = 0;
+                    while (p < c.size() && c[p] == '\n') ++p;
+                    c = c.substr(p);
+                }
+                if (c.empty()) return;
+                acc += c;
+                ChatBot(U82W(c), firstContent && !thinkShown);
+                firstContent = false;
+            },
+            [&](const std::string& chunk) {
+                if (chunk.empty()) return;
+                thinkShown = true;
+                ChatThink(U82W(chunk), firstThink);
+                firstThink = false;
+            },
+            chatStop_, &err, &aborted);
+    } catch (AppError& e) {
+        err = e.msg;
+    }
+    std::wstring reply = U82W(acc);
+    Post([this, reply, err, aborted] { ChatFinish(reply, err, aborted); });
+}
+
+void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted) {
+    generating_ = false;
+    SetWindowTextW(btnSend_, L"发送");
+    InvalidateRect(btnSend_, nullptr, TRUE);
+    if (!err.empty()) {
+        ChatError(L"\n[出错] " + err + L"\n");
+        SetWindowTextW(lblStatus_, (L"生成中断：" + err).c_str());
+        return;
+    }
+    std::wstring trimmed = Trim(reply);
+    if (!trimmed.empty()) messages_.emplace_back("assistant", W2U8(trimmed));
+    ChatBot(L"\n", false);
+    bool stopped = chatStop_.load() || aborted;
+    SetWindowTextW(lblStatus_,
+                   Format(L"就绪 · %s%s", chatModelNow_.c_str(), stopped ? L"（已停止）" : L"")
+                       .c_str());
+}
+
+// ------------------------------------------------------------------ 事件
+
+void App::OnEnvCheck() {
+    std::thread([this] {
+        double ram = TotalRamGB();
+        std::wstring gpu = DetectGpu();
+        std::wstring exe = Ollama::FindExe();
+        bool alive = Ollama::ApiAlive();
+
+        Post([this, ram, gpu, exe, alive] {
+            SetWindowTextW(valRam_, Format(L"%.1f GB", ram).c_str());
+            SetWindowTextW(valGpu_, gpu.c_str());
+            std::wstring state = alive ? L"已就绪（服务运行中）"
+                                       : (exe.empty() ? L"未安装（点“一键部署”自动安装）"
+                                                      : L"已安装，服务未启动");
+            SetWindowTextW(valOllama_, state.c_str());
+            if (model_.empty()) {
+                SelectComboByText(cmbModel_, RecommendModel(ram));
+                OnModelChange();
+            }
+            Log(Format(L"环境检测：内存 %.1f GB，显卡 %s", ram, gpu.c_str()), Tag::None);
+        });
+        RefreshModels(false);
+    }).detach();
+}
+
+
+void App::OnClose() {
+    deployStop_ = true;
+    chatStop_ = true;
+    SaveCfg();
+    DestroyWindow(hwnd_);
+}
+
+LRESULT CALLBACK App::InputSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
+                                    DWORD_PTR ref) {
+    App* self = reinterpret_cast<App*>(ref);
+    if (m == WM_KEYDOWN && w == VK_RETURN) {
+        if (GetKeyState(VK_SHIFT) & 0x8000) {
+            SendMessageW(h, EM_REPLACESEL, TRUE, (LPARAM)L"\r\n");
+            return 0;
+        }
+        self->OnSend();
+        return 0;
+    }
+    return DefSubclassProc(h, m, w, l);
+}
+
+void App::OnCommand(int id, int code) {
+    switch (id) {
+        case ID_BTN_DEPLOY:
+            if (code == BN_CLICKED) StartDeploy();
+            break;
+        case ID_BTN_STOP:
+            if (code == BN_CLICKED) StopDeploy();
+            break;
+        case ID_BTN_OPEN_MODELS:
+            if (code == BN_CLICKED) OpenModelsDir();
+            break;
+        case ID_BTN_OPEN_LOG:
+            if (code == BN_CLICKED) OpenLogFile();
+            break;
+        case ID_BTN_REFRESH:
+            if (code == BN_CLICKED) RefreshModels(true);
+            break;
+        case ID_BTN_NEW:
+            if (code == BN_CLICKED) NewChat();
+            break;
+        case ID_BTN_SEND:
+            if (code == BN_CLICKED) OnSend();
+            break;
+        case ID_CMB_MODEL:
+            if (code == CBN_SELCHANGE) OnModelChange();
+            break;
+        case ID_CHK_THINK:
+            if (code == BN_CLICKED) {
+                showThinking_ = !showThinking_;
+                checked_[chkThink_] = showThinking_;
+                SaveCfg();
+                InvalidateRect(chkThink_, nullptr, TRUE);
+            }
+            break;
+        case ID_CHK_OFFICIAL:
+            if (code == BN_CLICKED) {
+                official_ = !official_;
+                checked_[chkOfficial_] = official_;
+                InvalidateRect(chkOfficial_, nullptr, TRUE);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+        case WM_CREATE:
+            BuildUi();
+            return 0;
+        case WM_SIZE:
+            Layout();
+            return 0;
+        case WM_GETMINMAXINFO: {
+            auto mmi = reinterpret_cast<MINMAXINFO*>(l);
+            mmi->ptMinTrackSize.x = S(840);
+            mmi->ptMinTrackSize.y = S(660);
+            return 0;
+        }
+        case WM_COMMAND:
+            OnCommand(LOWORD(w), HIWORD(w));
+            return 0;
+        case WM_DRAWITEM:
+            DrawItem(reinterpret_cast<DRAWITEMSTRUCT*>(l));
+            return TRUE;
+        case WM_NOTIFY: {
+            auto* nh = reinterpret_cast<NMHDR*>(l);
+            if (nh->hwndFrom == hTab_ && nh->code == TCN_SELCHANGE) {
+                SelectTab(TabCtrl_GetCurSel(hTab_));
+            }
+            return 0;
+        }
+        case WM_CTLCOLORSTATIC: {
+            HDC dc = reinterpret_cast<HDC>(w);
+            auto it = labelColors_.find(reinterpret_cast<HWND>(l));
+            if (it != labelColors_.end()) SetTextColor(dc, it->second);
+            SetBkMode(dc, TRANSPARENT);
+            auto bt = labelBrushes_.find(reinterpret_cast<HWND>(l));
+            return (LRESULT)(bt != labelBrushes_.end() ? bt->second : Brush(kCard));
+        }
+        case WM_CTLCOLOREDIT: {
+            HDC dc = reinterpret_cast<HDC>(w);
+            SetTextColor(dc, kText);
+            SetBkColor(dc, kInputBg);
+            return (LRESULT)Brush(kInputBg);
+        }
+        case WM_CTLCOLORLISTBOX:
+            return (LRESULT)Brush(kCard);
+        case kTaskMsg: {
+            for (;;) {
+                std::function<void()> task;
+                {
+                    std::lock_guard<std::mutex> lk(tasksMu_);
+                    if (tasks_.empty()) break;
+                    task = std::move(tasks_.front());
+                    tasks_.pop_front();
+                }
+                task();
+            }
+            return 0;
+        }
+        case WM_CLOSE:
+            OnClose();
+            return 0;
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+LRESULT CALLBACK App::WndProcStatic(HWND h, UINT m, WPARAM w, LPARAM l) {
+    App* self = reinterpret_cast<App*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (m == WM_NCCREATE) {
+        auto cs = reinterpret_cast<CREATESTRUCTW*>(l);
+        self = reinterpret_cast<App*>(cs->lpCreateParams);
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)self);
+        self->hwnd_ = h;
+    }
+    if (self) return self->WndProc(h, m, w, l);
+    return DefWindowProcW(h, m, w, l);
+}
+
+bool App::Create() {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = WndProcStatic;
+    wc.hInstance = hInst_;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = Brush(kBg);
+    wc.lpszClassName = kMainClass;
+    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIconSm = wc.hIcon;
+    if (!RegisterClassExW(&wc)) return false;
+
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    UINT dpi = GetDpiForSystem();
+    if (dpi == 0) dpi = 96;
+    RECT client{0, 0, MulDiv(900, (int)dpi, 96), MulDiv(760, (int)dpi, 96)};
+    AdjustWindowRectEx(&client, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    int w = client.right - client.left;
+    int hgt = client.bottom - client.top;
+    int workW = work.right - work.left;
+    int workH = work.bottom - work.top;
+    if (w > workW) w = workW;
+    if (hgt > workH) hgt = workH;
+    int x = work.left + (workW - w) / 2;
+    int y = work.top + (workH - hgt) / 2 - 20;
+    if (y < work.top) y = work.top;
+
+    hwnd_ = CreateWindowExW(0, kMainClass, kAppTitle, WS_OVERLAPPEDWINDOW, x, y, w, hgt, nullptr,
+                            nullptr, hInst_, this);
+    if (!hwnd_) return false;
+
+    ShowWindow(hwnd_, SW_SHOW);
+    UpdateWindow(hwnd_);
+    // 组合框在 WM_CREATE 里设置选中项后，首次显示可能不绘制文字，这里强制重绘
+    InvalidateRect(cmbModel_, nullptr, TRUE);
+    UpdateWindow(cmbModel_);
+    InvalidateRect(cmbChatModel_, nullptr, TRUE);
+    UpdateWindow(cmbChatModel_);
+    OnEnvCheck();
+    return true;
+}
+
+int App::Run() {
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return (int)msg.wParam;
+}
+
+}  // namespace
+
+int RunGui(HINSTANCE hInst) {
+    INITCOMMONCONTROLSEX icc{};
+    icc.dwSize = sizeof(icc);
+    icc.dwICC = ICC_STANDARD_CLASSES | ICC_TAB_CLASSES | ICC_PROGRESS_CLASS | ICC_BAR_CLASSES;
+    InitCommonControlsEx(&icc);
+
+    App* app = new App(hInst);
+    if (!app->Create()) {
+        ShowErrorBox(L"窗口创建失败", kAppTitle);
+        return 1;
+    }
+    return app->Run();
+}

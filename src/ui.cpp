@@ -1900,7 +1900,7 @@ void App::LayoutChatFull(int w, int h) {
     if (inputW < S(420)) inputW = std::max(S(300), mw - S(20));
     int inputH = S(106);
     int ix = S(50);
-    int iy = h - inputH - S(93);
+    int iy = h - inputH - S(40);
     inputRect_ = RECT{ix, iy, ix + inputW, iy + inputH};
 
     SetWindowPos(input_, nullptr, ix + S(20), iy + S(12), inputW - S(40), S(40),

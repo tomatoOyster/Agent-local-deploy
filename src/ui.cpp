@@ -636,7 +636,7 @@ void DrawSendButton(HDC dc, const RECT& rc, COLORREF color, bool stop) {
     Ellipse(mem, 0, 0, W, H);
 
     if (stop) {
-        double side = W * 0.34;
+        double side = W * 0.255;
         int left = (int)((W - side) / 2.0);
         int top = (int)((H - side) / 2.0);
         int right = (int)(left + side);
@@ -647,23 +647,28 @@ void DrawSendButton(HDC dc, const RECT& rc, COLORREF color, bool stop) {
     } else {
         double cx = W / 2.0, cy = H / 2.0;
         double d = (double)W;
-        double top = cy - d * 0.26;
-        double bottom = cy + d * 0.24;
-        double headY = cy - d * 0.02;
-        double headHalf = d * 0.16;
-        double shaftHalf = d * 0.052;
-        POINT pts[7] = {
-            {(LONG)cx, (LONG)top},
-            {(LONG)(cx + headHalf), (LONG)headY},
-            {(LONG)(cx + shaftHalf), (LONG)headY},
-            {(LONG)(cx + shaftHalf), (LONG)bottom},
-            {(LONG)(cx - shaftHalf), (LONG)bottom},
-            {(LONG)(cx - shaftHalf), (LONG)headY},
-            {(LONG)(cx - headHalf), (LONG)headY},
-        };
-        HGDIOBJ white = SelectObject(mem, GetStockObject(WHITE_BRUSH));
-        Polygon(mem, pts, 7);
-        SelectObject(mem, white);
+        double top = cy - d * 0.22;
+        double headY = cy - d * 0.015;
+        double bottom = cy + d * 0.21;
+        double headHalf = d * 0.145;
+
+        LOGBRUSH lb{BS_SOLID, RGB(255, 255, 255), 0};
+        int penW = std::max(2, (int)(d * 0.082));
+        HPEN arrowPen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
+                                     penW, &lb, 0, nullptr);
+        if (arrowPen) {
+            HGDIOBJ oldArrowPen = SelectObject(mem, arrowPen);
+            POINT chevron[3] = {
+                {(LONG)(cx - headHalf), (LONG)headY},
+                {(LONG)cx, (LONG)top},
+                {(LONG)(cx + headHalf), (LONG)headY},
+            };
+            Polyline(mem, chevron, 3);
+            MoveToEx(mem, (int)cx, (int)top, nullptr);
+            LineTo(mem, (int)cx, (int)bottom);
+            SelectObject(mem, oldArrowPen);
+            DeleteObject(arrowPen);
+        }
     }
 
     SelectObject(mem, oldPen);

@@ -2,9 +2,11 @@
   <img src="docs/hfsdr-logo.png" alt="HFSDR.CN" width="520">
 </p>
 
-# 本项目实际由HFSDRCN项目组维护
+# 本项目实际由HFSDRCN BA3RZL维护
 
-- [官网](https://hfsdr.cn)
+项目作者**Raccoon**实际并未参与开发与维护，开发及维护由**HFSDRCN BA3RZL**
+
+- [HFSDRCN项目组官网](https://hfsdr.cn)
 
 
 # DeepSeek 本地一键部署 · C++/Win32 版
@@ -857,11 +859,10 @@ powershell -File test\test_tps.ps1
 本项目采用 **Creative Commons Attribution-NonCommercial 4.0 International**（CC BY-NC 4.0）许可。
 
 - **允许**：以非商业目的复制、分发、修改、演绎本作品
-- **要求**：注明作者 **aywq / HFSDR.CN** 与来源，说明是否修改；不得增加额外法律或技术限制
+- **要求**：注明作者 **Raccoon** 与来源，说明是否修改；不得增加额外法律或技术限制
 - **禁止**：将本作品用于主要目的为商业利益或金钱报酬的用途
 - **完整条款**：[LICENSE](LICENSE)（法律条款）、[NOTICE](NOTICE)（署名说明）
-- 许可主页：https://creativecommons.org/licenses/by-nc/4.0/
 
 商业使用需另行获得作者授权。
 
-> 说明：CC BY-NC 4.0 是作品/内容许可，不是 OSI 认可的开源软件许可，也不包含专利授权；软件分发场景如需更标准的软件许可，可考虑改为 MIT/Apache-2.0 等。Ollama、DeepSeek 模型、系统字体等第三方组件遵循其各自许可，不在本项目 CC BY-NC 4.0 的授权范围内。
+> 说明：Ollama、DeepSeek 模型、系统字体等第三方组件遵循其各自许可，不在本项目 CC BY-NC 4.0 的授权范围内。

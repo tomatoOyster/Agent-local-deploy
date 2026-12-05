@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cwctype>
 #include <deque>
 #include <map>
@@ -28,6 +29,7 @@ const wchar_t* kPanelClass = L"AgentLocalDeployPanel";
 const wchar_t* kProgressClass = L"AgentLocalDeployProgress";
 const wchar_t* kSidebarClass = L"AgentLocalDeploySidebar";
 const wchar_t* kChatMainClass = L"AgentLocalDeployChatMain";
+const wchar_t* kChatViewClass = L"AgentLocalDeployChatView";
 const UINT kTaskMsg = WM_APP + 1;
 const UINT kProgressSet = WM_APP + 20;
 const UINT kProgressMarquee = WM_APP + 21;
@@ -859,6 +861,19 @@ LRESULT CALLBACK PromptProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+struct ChatViewItem {
+    bool user = false;
+    std::wstring text;
+    std::wstring model;
+    std::wstring thinking;
+    int64_t ts = 0;
+    HWND rich = nullptr;
+    int y = 0;
+    int height = 0;
+    RECT bubble{};
+    RECT copy{};
+};
+
 struct Workspace {
     fs::path path;
     std::wstring name;
@@ -935,6 +950,19 @@ private:
     void RefreshHistorySidebar();
     void BuildChatUi();
     void LayoutChatFull(int w, int h);
+    void LayoutChatItems();
+    void ScrollChatToBottom();
+    void ScrollChat(int delta);
+    void PaintChatView(HDC dc, const RECT& rc);
+    void OnChatViewClick(int x, int y);
+    void CopyToClipboard(const std::wstring& text);
+    std::wstring ClockText(int64_t ts) const;
+    int MeasureRichHeight(HWND rich, int width);
+    void CreateAiRich(ChatViewItem& item);
+    void ClearChatItems();
+    static LRESULT CALLBACK ChatViewProc(HWND h, UINT m, WPARAM w, LPARAM l);
+    static LRESULT CALLBACK ChatRichSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
+                                             DWORD_PTR ref);
     void ForceFullRepaint();
     void LoadWorkspaces(const Config& cfg);
     void AddWorkspace();
@@ -1018,6 +1046,10 @@ private:
 
     // 新版全屏对话界面
     HWND chatPage_ = nullptr, sidebar_ = nullptr, main_ = nullptr;
+    HWND chatView_ = nullptr;
+    std::vector<ChatViewItem> chatItems_;
+    int chatScroll_ = 0;
+    int chatContentH_ = 0;
     bool chatMode_ = false;
     bool chatEmpty_ = true;
     bool inputPlaceholder_ = true;
@@ -1364,6 +1396,9 @@ void App::BuildChatUi() {
     sc.lpfnWndProc = ChatMainProc;
     sc.lpszClassName = kChatMainClass;
     RegisterClassExW(&sc);
+    sc.lpfnWndProc = ChatViewProc;
+    sc.lpszClassName = kChatViewClass;
+    RegisterClassExW(&sc);
 
     chatPage_ = MakePanel(hwnd_, kChatBg, false);
     sidebar_ = CreateWindowExW(0, kSidebarClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
@@ -1371,7 +1406,10 @@ void App::BuildChatUi() {
     main_ = CreateWindowExW(0, kChatMainClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                             0, 0, 0, 0, chatPage_, nullptr, hInst_, this);
 
-    chat_ = MakeTextArea(main_, L"", true, kCard, 10, kFontFace, kBody);
+    chatView_ = CreateWindowExW(0, kChatViewClass, L"",
+                                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN |
+                                    WS_TABSTOP,
+                                0, 0, 0, 0, main_, nullptr, hInst_, this);
     input_ = CreateWindowExW(0, L"EDIT", L"",
                              WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | WS_TABSTOP, 0,
                              0, 0, 0, main_, nullptr, hInst_, nullptr);
@@ -1394,7 +1432,8 @@ void App::BuildChatUi() {
         if (h) ShowWindow(h, SW_HIDE);
     }
     ShowWindow(chatPage_, SW_HIDE);
-    ShowWindow(chat_, SW_HIDE);
+    if (chat_) ShowWindow(chat_, SW_HIDE);
+    ShowWindow(chatView_, SW_HIDE);
 }
 
 void App::LoadWorkspaces(const Config& cfg) {
@@ -1819,8 +1858,9 @@ void App::LayoutChatFull(int w, int h) {
 
     SetWindowPos(input_, nullptr, ix + S(20), iy + S(12), inputW - S(40), S(40),
                  SWP_NOZORDER);
-    SetWindowPos(chat_, nullptr, S(40), S(56), mw - S(80), std::max(S(120), iy - S(70)),
-                 SWP_NOZORDER);
+    SetWindowPos(chatView_, nullptr, S(24), S(56), mw - S(48),
+                 std::max(S(120), iy - S(70)), SWP_NOZORDER);
+    LayoutChatItems();
 }
 
 void App::ForceFullRepaint() {
@@ -1830,7 +1870,7 @@ void App::ForceFullRepaint() {
                  RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
 
     HWND panels[] = {chatPage_, sidebar_, main_, header_, hTab_, pageDeploy_, pageChat_,
-                     chat_, input_};
+                     chatView_, input_};
     for (HWND panel : panels) {
         if (!panel) continue;
         InvalidateRect(panel, nullptr, TRUE);
@@ -1843,8 +1883,9 @@ void App::ForceFullRepaint() {
     UpdateWindow(hwnd_);
 }
 
-void App::UpdateChatEmpty() {    chatEmpty_ = messages_.empty() && GetWindowTextLengthW(chat_) == 0;
-    ShowWindow(chat_, chatEmpty_ ? SW_HIDE : SW_SHOW);
+void App::UpdateChatEmpty() {
+    chatEmpty_ = chatItems_.empty();
+    ShowWindow(chatView_, chatEmpty_ ? SW_HIDE : SW_SHOW);
     InvalidateRect(main_, nullptr, TRUE);
 }
 
@@ -2023,6 +2064,195 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
     StrokeRound(dc, qr, S(6), RGB(0xdc, 0xe0, 0xe6));
     TextLine(dc, L"▤", qr, f9_, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     cmPanel_ = qr;
+}
+
+void App::ClearChatItems() {
+    for (auto& item : chatItems_) {
+        if (item.rich) DestroyWindow(item.rich);
+    }
+    chatItems_.clear();
+    chat_ = nullptr;
+    chatScroll_ = 0;
+    chatContentH_ = 0;
+}
+
+void App::CreateAiRich(ChatViewItem& item) {
+    if (EnsureRichLoaded()) {
+        item.rich = CreateWindowExW(0, richClass_.c_str(), L"",
+                                    WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY |
+                                        ES_NOHIDESEL,
+                                    0, 0, 0, 0, chatView_, nullptr, hInst_, nullptr);
+        if (item.rich) {
+            rich_[item.rich] = true;
+            SendMessageW(item.rich, WM_SETFONT, (WPARAM)f10_, TRUE);
+            SendMessageW(item.rich, EM_SETBKGNDCOLOR, 0, (LPARAM)kCard);
+            SendMessageW(item.rich, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                         MAKELPARAM(0, 0));
+            InitRich(item.rich, 10, kFontFace, kBody);
+            SetWindowSubclass(item.rich, ChatRichSubclass, 2, (DWORD_PTR)this);
+            ShowWindow(item.rich, SW_SHOW);
+        }
+    }
+}
+
+int App::MeasureRichHeight(HWND rich, int width) {
+    if (!rich) return S(30);
+    (void)width;
+    int lines = (int)SendMessageW(rich, EM_GETLINECOUNT, 0, 0);
+    if (lines < 1) lines = 1;
+    int lineH = LineHeight(f10_) + S(4);
+    return std::max<int>(S(30), lines * lineH + S(28));
+}
+
+void App::LayoutChatItems() {
+    if (!chatView_) return;
+    RECT cr{};
+    GetClientRect(chatView_, &cr);
+    int cw = cr.right;
+    int ch = cr.bottom;
+    if (cw <= 0) return;
+
+    int y = S(8);
+    for (auto& item : chatItems_) {
+        if (item.user) {
+            int maxW = std::min<int>(cw - S(60), S(760));
+            if (maxW < S(160)) maxW = std::max<int>(S(100), cw - S(30));
+            HDC dc = GetDC(chatView_);
+            HGDIOBJ old = SelectObject(dc, f10_);
+            RECT tr{0, 0, maxW - S(30), 0};
+            DrawTextW(dc, item.text.c_str(), -1, &tr,
+                      DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+            SelectObject(dc, old);
+            ReleaseDC(chatView_, dc);
+            int tw = std::min(maxW - S(30), (int)tr.right);
+            int th = std::max<int>(LineHeight(f10_), (int)tr.bottom);
+            int bw = std::max<int>(S(90), tw + S(48));
+            int bh = th + S(22);
+            int right = cw - S(12);
+            item.y = y;
+            item.bubble = RECT{right - bw, y, right, y + bh};
+            item.copy = RECT{right - S(24), y + bh + S(6), right, y + bh + S(28)};
+            item.height = bh + S(30);
+            y += item.height;
+        } else {
+            int labelH = item.model.empty() ? 0 : S(20);
+            int rw = cw - S(8);
+            int rh = S(30);
+            if (item.rich) {
+                SetWindowPos(item.rich, nullptr, 0, 0, rw, S(10),
+                             SWP_NOZORDER | SWP_NOREDRAW | SWP_NOACTIVATE);
+                rh = MeasureRichHeight(item.rich, rw);
+            }
+            item.y = y;
+            item.height = labelH + rh + S(12);
+            y += item.height;
+        }
+    }
+    chatContentH_ = y + S(8);
+    int maxScroll = std::max<int>(0, chatContentH_ - ch);
+    if (chatScroll_ > maxScroll) chatScroll_ = maxScroll;
+    if (chatScroll_ < 0) chatScroll_ = 0;
+
+    for (auto& item : chatItems_) {
+        if (item.rich) {
+            int labelH = item.model.empty() ? 0 : S(20);
+            int rw = cw - S(8);
+            int rh = item.height - labelH - S(12);
+            SetWindowPos(item.rich, nullptr, S(4), item.y + labelH - chatScroll_, rw, rh,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    InvalidateRect(chatView_, nullptr, TRUE);
+}
+
+void App::ScrollChatToBottom() {
+    LayoutChatItems();
+    RECT cr{};
+    GetClientRect(chatView_, &cr);
+    chatScroll_ = std::max<int>(0, chatContentH_ - cr.bottom);
+    LayoutChatItems();
+}
+
+void App::ScrollChat(int delta) {
+    chatScroll_ -= (delta / 120) * S(45);
+    LayoutChatItems();
+}
+
+std::wstring App::ClockText(int64_t ts) const {
+    time_t t = (time_t)(ts > 0 ? ts : HistoryStore::Now());
+    tm lt{};
+    localtime_s(&lt, &t);
+    wchar_t buf[16] = {};
+    wcsftime(buf, 16, L"%H:%M", &lt);
+    return buf;
+}
+
+void App::CopyToClipboard(const std::wstring& text) {
+    if (!OpenClipboard(chatView_)) return;
+    EmptyClipboard();
+    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (mem) {
+        void* dst = GlobalLock(mem);
+        if (dst) {
+            memcpy(dst, text.c_str(), bytes);
+            GlobalUnlock(mem);
+            SetClipboardData(CF_UNICODETEXT, mem);
+        } else {
+            GlobalFree(mem);
+        }
+    }
+    CloseClipboard();
+}
+
+void App::PaintChatView(HDC dc, const RECT& rc) {
+    Fill(dc, rc, kCard);
+    int scroll = chatScroll_;
+    for (const auto& item : chatItems_) {
+        if (item.user) {
+            RECT br = item.bubble;
+            OffsetRect(&br, 0, -scroll);
+            if (br.bottom < rc.top || br.top > rc.bottom) continue;
+            FillRound(dc, br, S(15), RGB(0xED, 0xF3, 0xFE));
+            RECT tr = br;
+            InflateRect(&tr, -S(15), -S(11));
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, kText);
+            HGDIOBJ old = SelectObject(dc, f10_);
+            DrawTextW(dc, item.text.c_str(), -1, &tr,
+                      DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+            SelectObject(dc, old);
+
+            int ty = br.bottom + S(6);
+            TextLine(dc, ClockText(item.ts),
+                     RECT{br.right - S(92), ty, br.right - S(30), ty + S(20)}, f9_, kMuted,
+                     DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            RECT cp = item.copy;
+            OffsetRect(&cp, 0, -scroll);
+            StrokeRound(dc, RECT{cp.left, cp.top + S(3), cp.left + S(11), cp.top + S(14)},
+                        S(3), kMuted);
+            StrokeRound(dc, RECT{cp.left + S(4), cp.top, cp.left + S(15), cp.top + S(11)},
+                        S(3), kMuted);
+        } else if (!item.model.empty()) {
+            int y = item.y - scroll;
+            if (y > rc.bottom || y + S(20) < rc.top) continue;
+            TextLine(dc, item.model, RECT{S(6), y, rc.right - S(8), y + S(20)}, f9_, kMuted,
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+}
+
+void App::OnChatViewClick(int x, int y) {
+    POINT p{x, y};
+    for (const auto& item : chatItems_) {
+        if (!item.user) continue;
+        RECT cp = item.copy;
+        OffsetRect(&cp, 0, -chatScroll_);
+        if (PtInRect(&cp, p)) {
+            CopyToClipboard(item.text);
+            return;
+        }
+    }
 }
 
 void App::OnSidebarClick(int x, int y) {
@@ -2291,6 +2521,55 @@ LRESULT CALLBACK App::ChatMainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             app->OnChatMainClick(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             return 0;
         }
+        case WM_COMMAND:
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN:
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX:
+        case WM_DRAWITEM:
+            return SendMessageW(GetAncestor(h, GA_ROOT), m, w, l);
+        default:
+            break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+LRESULT CALLBACK App::ChatRichSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
+                                       DWORD_PTR ref) {
+    App* self = reinterpret_cast<App*>(ref);
+    if (m == WM_MOUSEWHEEL) {
+        self->ScrollChat(GET_WHEEL_DELTA_WPARAM(w));
+        return 0;
+    }
+    return DefSubclassProc(h, m, w, l);
+}
+
+LRESULT CALLBACK App::ChatViewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    App* app = reinterpret_cast<App*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (m == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        return TRUE;
+    }
+    if (!app) return DefWindowProcW(h, m, w, l);
+    switch (m) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc{};
+            GetClientRect(h, &rc);
+            app->PaintChatView(dc, rc);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_MOUSEWHEEL:
+            app->ScrollChat(GET_WHEEL_DELTA_WPARAM(w));
+            return 0;
+        case WM_LBUTTONUP:
+            app->OnChatViewClick(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            return 0;
         case WM_COMMAND:
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN:
@@ -2649,9 +2928,7 @@ void App::NewChat() {
     messages_.clear();
     currentSessionId_.clear();
     chatAnswerStart_ = 0;
-    SendMessageW(chat_, EM_SETREADONLY, FALSE, 0);
-    SetWindowTextW(chat_, L"");
-    SendMessageW(chat_, EM_SETREADONLY, TRUE, 0);
+    ClearChatItems();
     UpdateChatEmpty();
     InvalidateRect(sidebar_, nullptr, TRUE);
     SetFocus(input_);
@@ -2724,9 +3001,6 @@ void App::LoadSession(const std::wstring& id) {
     currentWsIndex_ = (int)wsIndex;
     currentWorkspacePath_ = workspaces_[wsIndex].path.wstring();
 
-    SendMessageW(chat_, EM_SETREADONLY, FALSE, 0);
-    SetWindowTextW(chat_, L"");
-    SendMessageW(chat_, EM_SETREADONLY, TRUE, 0);
     chatAnswerStart_ = 0;
     messages_.clear();
     currentSessionId_ = s->id;
@@ -2739,9 +3013,6 @@ void App::LoadSession(const std::wstring& id) {
             Log(L"历史模型 " + s->model + L" 当前不可用，仅查看", Tag::Warn);
     }
 
-    int len = GetWindowTextLengthW(chat_);
-    SendMessageW(chat_, EM_SETSEL, len, len);
-    SendMessageW(chat_, EM_SCROLLCARET, 0, 0);
     UpdateChatEmpty();
     InvalidateRect(sidebar_, nullptr, TRUE);
     InvalidateRect(main_, nullptr, TRUE);
@@ -2754,30 +3025,26 @@ void App::LoadSession(const std::wstring& id) {
 }
 
 void App::RenderHistorySession(const HistorySession& s) {
-    CharFmt base;
-    base.color = kBody;
+    ClearChatItems();
+    messages_.clear();
     for (const auto& m : s.messages) {
         if (m.role == L"user") {
-            ApplyRich(chat_, L"\n", base, false, ParaFmt{});
-            CharFmt cf;
-            cf.color = kAccentD;
-            cf.back = kUserBg;
-            cf.hasBack = true;
-            cf.bold = true;
-            cf.pt = 10;
-            ParaFmt pf{12, 12, 8, 8};
-            ApplyRich(chat_, L"你：" + m.content + L" ", cf, true, pf);
+            ChatViewItem item;
+            item.user = true;
+            item.text = m.content;
+            item.ts = m.ts;
+            chatItems_.push_back(std::move(item));
             messages_.emplace_back("user", W2U8(m.content));
         } else if (m.role == L"assistant") {
-            ApplyRich(chat_, L"\n", base, false, ParaFmt{});
-            CharFmt rf;
-            rf.color = kMuted;
-            rf.bold = true;
-            rf.pt = 9;
-            std::wstring role = s.model.empty() ? L"模型" : s.model;
-            ApplyRich(chat_, role + L"\n", rf, true, ParaFmt{0, 0, 6, 2});
-
-            if (showThinking_ && !m.thinking.empty()) {
+            ChatViewItem item;
+            item.user = false;
+            item.model = s.model;
+            item.ts = m.ts;
+            item.thinking = m.thinking;
+            chatItems_.push_back(std::move(item));
+            CreateAiRich(chatItems_.back());
+            chat_ = chatItems_.back().rich;
+            if (chat_ && showThinking_ && !m.thinking.empty()) {
                 CharFmt tf;
                 tf.color = kThink;
                 tf.pt = 9;
@@ -2795,72 +3062,96 @@ void App::RenderHistorySession(const HistorySession& s) {
                     p = nl + 1;
                 }
             }
-            RenderMarkdown(m.content);
-            if (m.aborted) {
-                CharFmt af;
-                af.color = kMuted;
-                af.pt = 9;
-                ApplyRich(chat_, L"（已停止）\n", af, false, ParaFmt{});
+            if (chat_) {
+                RenderMarkdown(m.content);
+                if (m.aborted) {
+                    CharFmt af;
+                    af.color = kMuted;
+                    af.pt = 9;
+                    ApplyRich(chat_, L"（已停止）\n", af, false, ParaFmt{});
+                }
             }
-            ApplyRich(chat_, L"\n", base, false, ParaFmt{});
             messages_.emplace_back("assistant", W2U8(m.content));
         }
     }
+    if (!chatItems_.empty()) {
+        LayoutChatItems();
+        ScrollChatToBottom();
+    }
+    UpdateChatEmpty();
 }
-
 void App::ChatUser(const std::wstring& text) {
-    CharFmt base;
-    base.color = kBody;
-    Post([this, base] { ApplyRich(chat_, L"\n", base, false, ParaFmt{}); });
-    CharFmt cf;
-    cf.color = kAccentD;
-    cf.back = kUserBg;
-    cf.hasBack = true;
-    cf.bold = true;
-    cf.pt = 10;
-    ParaFmt pf{12, 12, 8, 8};
-    Post([this, text, cf, pf] { ApplyRich(chat_, L"你：" + text + L" ", cf, true, pf); });
+    ChatViewItem item;
+    item.user = true;
+    item.text = text;
+    item.ts = HistoryStore::Now();
+    chatItems_.push_back(std::move(item));
+    UpdateChatEmpty();
+    LayoutChatItems();
+    ScrollChatToBottom();
 }
 
 void App::ChatRole(const std::wstring& model) {
-    CharFmt base;
-    base.color = kBody;
-    Post([this, base] { ApplyRich(chat_, L"\n", base, false, ParaFmt{}); });
-    CharFmt cf;
-    cf.color = kMuted;
-    cf.bold = true;
-    cf.pt = 9;
-    ParaFmt pf{0, 0, 6, 2};
-    std::wstring role = model.empty() ? L"模型" : model;
-    Post([this, cf, pf, role] {
-        ApplyRich(chat_, role + L"\n", cf, true, pf);
-        chatAnswerStart_ = GetWindowTextLengthW(chat_);
-    });
+    ChatViewItem item;
+    item.user = false;
+    item.model = model;
+    item.ts = HistoryStore::Now();
+    chatItems_.push_back(std::move(item));
+    CreateAiRich(chatItems_.back());
+    chat_ = chatItems_.back().rich;
+    UpdateChatEmpty();
+    LayoutChatItems();
+    ScrollChatToBottom();
 }
 
 void App::ChatBot(const std::wstring& chunk, bool first) {
+    HWND target = chat_;
+    if (!target) return;
     CharFmt cf;
     cf.color = kText;
     cf.pt = 10;
     ParaFmt pf{2, 2, 0, 6};
-    Post([this, chunk, cf, first, pf] { ApplyRich(chat_, chunk, cf, first, pf); });
+    Post([this, target, chunk, cf, first, pf] {
+        ApplyRich(target, chunk, cf, first, pf);
+        LayoutChatItems();
+        ScrollChatToBottom();
+    });
 }
 
 void App::ChatThink(const std::wstring& chunk, bool first) {
+    HWND target = chat_;
+    if (!target) return;
     CharFmt cf;
     cf.color = kThink;
     cf.pt = 9;
     ParaFmt pf{6, 6, 0, 3};
-    Post([this, chunk, cf, first, pf] { ApplyRich(chat_, chunk, cf, first, pf); });
+    Post([this, target, chunk, cf, first, pf] {
+        ApplyRich(target, chunk, cf, first, pf);
+        LayoutChatItems();
+        ScrollChatToBottom();
+    });
 }
 
 void App::ChatError(const std::wstring& text) {
+    if (!chat_) {
+        ChatViewItem item;
+        item.user = false;
+        item.ts = HistoryStore::Now();
+        chatItems_.push_back(std::move(item));
+        CreateAiRich(chatItems_.back());
+        chat_ = chatItems_.back().rich;
+    }
+    HWND target = chat_;
+    if (!target) return;
     CharFmt cf;
     cf.color = kErr;
     cf.pt = 10;
-    Post([this, text, cf] { ApplyRich(chat_, text, cf, false, ParaFmt{}); });
+    Post([this, target, text, cf] {
+        ApplyRich(target, text, cf, false, ParaFmt{});
+        LayoutChatItems();
+        ScrollChatToBottom();
+    });
 }
-
 void App::OnSend() {
     if (inputPlaceholder_) return;
     if (generating_) {
@@ -3273,12 +3564,8 @@ void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted, double 
     SetWindowTextW(btnSend_, L"发送");
     InvalidateRect(btnSend_, nullptr, TRUE);
 
-    int len = GetWindowTextLengthW(chat_);
-    if (chatAnswerStart_ > 0 && chatAnswerStart_ <= len) {
-        SendMessageW(chat_, EM_SETREADONLY, FALSE, 0);
-        SendMessageW(chat_, EM_SETSEL, chatAnswerStart_, len);
-        SendMessageW(chat_, EM_REPLACESEL, FALSE, (LPARAM)L"");
-        SendMessageW(chat_, EM_SETREADONLY, TRUE, 0);
+    if (chat_) {
+        SetWindowTextW(chat_, L"");
     }
     chatAnswerStart_ = 0;
 
@@ -3304,6 +3591,8 @@ void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted, double 
     base.color = kText;
     ApplyRich(chat_, L"\n", base, false, ParaFmt{});
     UpdateChatEmpty();
+    LayoutChatItems();
+    ScrollChatToBottom();
     InvalidateRect(main_, nullptr, TRUE);
     InvalidateRect(sidebar_, nullptr, TRUE);
 
@@ -3386,6 +3675,12 @@ LRESULT CALLBACK App::InputSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR
     if (m == WM_MOUSEWHEEL) {
         POINT pt{};
         GetCursorPos(&pt);
+        RECT cr{};
+        GetWindowRect(self->chatView_, &cr);
+        if (PtInRect(&cr, pt)) {
+            self->ScrollChat(GET_WHEEL_DELTA_WPARAM(w));
+            return 0;
+        }
         RECT sr{};
         GetWindowRect(self->sidebar_, &sr);
         if (PtInRect(&sr, pt)) {

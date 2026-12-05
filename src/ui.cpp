@@ -2233,7 +2233,7 @@ void App::PaintChatView(HDC dc, const RECT& rc) {
             RECT cp = item.copy;
             OffsetRect(&cp, 0, -scroll);
             if (copyIcon_) {
-                DrawBitmapFit(dc, copyIcon_, cp.right - S(30), cp.top - S(2), S(27), S(27));
+                DrawBitmapFit(dc, copyIcon_, cp.right - S(30), cp.top, S(27), S(27));
             } else {
                 StrokeRound(dc, RECT{cp.left, cp.top + S(3), cp.left + S(11), cp.top + S(14)},
                             S(3), kMuted);

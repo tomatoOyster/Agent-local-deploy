@@ -1729,12 +1729,12 @@ void App::LayoutChatFull(int w, int h) {
     int mw = w - sideW;
     int inputW = std::min(mw - S(140), S(1040));
     if (inputW < S(420)) inputW = std::max(S(300), mw - S(40));
-    int inputH = S(77);
+    int inputH = S(103);
     int ix = (mw - inputW) / 2;
     int iy = h - inputH - S(40);
     inputRect_ = RECT{ix, iy, ix + inputW, iy + inputH};
 
-    SetWindowPos(input_, nullptr, ix + S(20), iy + S(10), inputW - S(40), S(28),
+    SetWindowPos(input_, nullptr, ix + S(20), iy + S(12), inputW - S(40), S(40),
                  SWP_NOZORDER);
     SetWindowPos(chat_, nullptr, S(40), S(56), mw - S(80), std::max(S(120), iy - S(70)),
                  SWP_NOZORDER);
@@ -1859,10 +1859,11 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
     int w = rc.right;
 
     if (chatEmpty_ && logoMain_) {
-        int lw = S(420), lh = S(107);
+        int lw = S(630), lh = S(160);
         int ly = std::max<int>(S(80), (inputRect_.top - lh) / 2 - S(20));
         int maxLy = std::max<int>(S(80), inputRect_.top - lh - S(24));
         ly += (maxLy - ly) * 2 / 3;
+        ly = std::max<int>(S(80), ly - S(32));
         DrawBitmapFit(dc, logoMain_, (w - lw) / 2, ly, lw, lh);
     }
 
@@ -1870,7 +1871,7 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
     FillRound(dc, ir, S(16), kCard);
     StrokeRound(dc, ir, S(16), RGB(0xe4, 0xe7, 0xec));
 
-    int rowY = ir.bottom - S(34);
+    int rowY = ir.bottom - S(38);
     std::wstring wsName = L"选择工作区";
     if (currentWsIndex_ >= 0 && currentWsIndex_ < (int)workspaces_.size())
         wsName = workspaces_[currentWsIndex_].name;
@@ -1898,8 +1899,8 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
     TextLine(dc, modelNow + L"  ⌄", mlr, f9_, kMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     cmModel_ = mlr;
 
-    int sr = S(15);
-    int sy = rowY + S(14) - sr;
+    int sr = S(16);
+    int sy = rowY + S(16) - sr;
     RECT sendR{sendCx - sr, sy, sendCx + sr, sy + sr * 2};
     HGDIOBJ oldBrush = SelectObject(dc, Brush(generating_ ? RGB(0x9a, 0xa2, 0xad) : kAccent));
     HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));

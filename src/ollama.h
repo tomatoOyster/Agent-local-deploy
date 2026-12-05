@@ -28,12 +28,21 @@ void PullModel(const std::wstring& name, const LogFn& log, const ProgressFn& pro
 void CreateFromGguf(const std::wstring& exe, const fs::path& gguf, const std::wstring& name,
                     const LogFn& log, std::atomic<bool>& stop);
 
+// 一次对话的生成统计（来自 Ollama 最后一个 NDJSON 事件）
+struct ChatStats {
+    int64_t evalCount = 0;          // 生成的 token 数
+    int64_t evalDurationNs = 0;     // 生成耗时（纳秒）
+    int64_t promptEvalCount = 0;    // 提示词 token 数
+    int64_t promptEvalDurationNs = 0;
+};
+
 // 流式对话；内容按增量回调。返回 false 表示出错（err 有值）
 bool ChatStream(const std::wstring& model,
                 const std::vector<std::pair<std::string, std::string>>& messages,
                 bool showThinking,
                 const std::function<void(const std::string&)>& onContent,
                 const std::function<void(const std::string&)>& onThinking,
-                const std::atomic<bool>& stop, std::wstring* err, bool* aborted);
+                const std::atomic<bool>& stop, ChatStats* stats, std::wstring* err,
+                bool* aborted);
 
 }  // namespace Ollama

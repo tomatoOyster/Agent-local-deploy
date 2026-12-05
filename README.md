@@ -67,6 +67,7 @@
 
 - 本地 `ollama serve`，数据不出本机
 - 流式输出（NDJSON），逐字显示
+- 状态栏显示输出速度（token/s），结束后显示 token 总数
 - 可显示 DeepSeek-R1 的思考过程（灰色小字）
 - 用户消息气泡、角色行、错误提示分色显示
 - Enter 发送、Shift+Enter 换行、生成中可停止
@@ -298,8 +299,9 @@ be684af9917fa78439d576ee5c7611f38fbee5a641e3d2de0c6ad33009377dbe
 
 - `模型目录：...`（启动时）
 - `服务已就绪 · 模型：deepseek-r1:7b · 目录：...`（部署完成）
-- `正在生成…（模型）`
-- `就绪 · 模型` / `就绪 · 模型（已停止）`
+- `正在生成… 12.3 token/s · 模型`（生成中实时估算）
+- `就绪 · 模型 · 12.3 token/s（256 tokens）`（结束后按 Ollama 的 `eval_count` / `eval_duration` 精确计算）
+- `就绪 · 模型（已停止） · 12.3 token/s`
 - `生成中断：错误信息`
 
 ### 日志与颜色
@@ -595,8 +597,9 @@ SendMessageW(GetAncestor(h, GA_ROOT), msg, w, l);
    - `message.thinking` → 勾选时以灰色小字显示
    - `message.content` → 追加黑色正文（首块会去掉开头换行）
    - `error` → 红色错误
-7. 结束后把完整回答加入上下文，状态栏显示「就绪 · 模型」
-8. 中途停止：状态栏显示「就绪 · 模型（已停止）」
+7. 生成过程中状态栏显示实时速度（`生成中… X token/s`）
+8. 结束后把完整回答加入上下文，状态栏显示精确速度与 token 数（`就绪 · 模型 · X token/s（N tokens）`）
+9. 中途停止：状态栏显示 `就绪 · 模型（已停止） · X token/s`
 
 模型参数（`ollama create` 时写入 Modelfile）：
 
@@ -649,6 +652,7 @@ num_ctx 4096
   - 流式回答逐字显示
   - 思考过程灰色小字
   - 停止后状态栏「已停止」
+- 输出速度：假服务返回 `eval_count=4`、`eval_duration=0.8s`，状态栏显示 `5.0 token/s（4 tokens）`
   - 服务未启动时红色错误提示
 - 真实点击：
   - 标签页切换
@@ -789,6 +793,9 @@ powershell -File test\test_first_run.ps1
 
 # 本地 zip 安装链路（需先把 zip 放到 downloads\ollama.zip）
 powershell -File test\test_deploy_install.ps1
+
+# 对话速度显示（需先启动 fake_ollama.py；会打开临时窗口）
+powershell -File test\test_tps.ps1
 ```
 
 注意：
@@ -801,6 +808,7 @@ powershell -File test\test_deploy_install.ps1
 ## 变更记录
 
 ### 2026-12-05
+- 新增对话输出速度显示（token/s）：生成中实时估算，结束后按 `eval_count` / `eval_duration` 精确计算
 - 移除下载节点选择与 OSS 通道，固定从 `https://hfsdr.cn/ollama` 下载
 - 移除 `--node` 参数与 `config.json` 的 `oss_url`
 - 保留并强化下载后的 SHA256 校验

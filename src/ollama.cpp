@@ -229,7 +229,8 @@ bool ChatStream(const std::wstring& model,
                 const std::vector<std::pair<std::string, std::string>>& messages,
                 bool showThinking, const std::function<void(const std::string&)>& onContent,
                 const std::function<void(const std::string&)>& onThinking,
-                const std::atomic<bool>& stop, std::wstring* err, bool* aborted) {
+                const std::atomic<bool>& stop, ChatStats* stats, std::wstring* err,
+                bool* aborted) {
     Json payload = Json::MakeObject();
     payload["model"] = Json::MakeString(W2U8(model));
     Json arr = Json::MakeArray();
@@ -256,6 +257,15 @@ bool ChatStream(const std::wstring& model,
                     *err = U82W(msg);
                     return false;
                 }
+            }
+            if (stats) {
+                if (const Json* v = ev.Find("eval_count")) stats->evalCount = v->AsInt();
+                if (const Json* v = ev.Find("eval_duration"))
+                    stats->evalDurationNs = v->AsInt();
+                if (const Json* v = ev.Find("prompt_eval_count"))
+                    stats->promptEvalCount = v->AsInt();
+                if (const Json* v = ev.Find("prompt_eval_duration"))
+                    stats->promptEvalDurationNs = v->AsInt();
             }
             const Json* msg = ev.Find("message");
             if (!msg) return true;

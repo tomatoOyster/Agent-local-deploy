@@ -53,7 +53,9 @@ class Handler(BaseHTTPRequestHandler):
             for piece in ["你好！", "我是", "本地部署", "的模拟回答。"]:
                 chunk({"message": {"role": "assistant", "content": piece}, "done": False})
                 time.sleep(0.15)
-            chunk({"message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop"})
+            chunk({"message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop",
+                   "eval_count": 4, "eval_duration": 800000000,
+                   "prompt_eval_count": 20, "prompt_eval_duration": 200000000})
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
         except Exception:

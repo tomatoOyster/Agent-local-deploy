@@ -10,6 +10,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cwctype>
 #include <deque>
 #include <map>
@@ -282,7 +283,7 @@ private:
     void OnSend();
     void ChatWorker(std::wstring model, std::vector<std::pair<std::string, std::string>> msgs,
                     bool showThink);
-    void ChatFinish(std::wstring reply, std::wstring err, bool aborted);
+    void ChatFinish(std::wstring reply, std::wstring err, bool aborted, double tps, int tokens);
     void ChatUser(const std::wstring& text);
     void ChatRole();
     void ChatBot(const std::wstring& chunk, bool first);
@@ -1201,12 +1202,39 @@ void App::OnSend() {
 
 void App::ChatWorker(std::wstring model, std::vector<std::pair<std::string, std::string>> msgs,
                      bool showThink) {
+    using Clock = std::chrono::steady_clock;
     std::string acc;
     std::wstring err;
     bool aborted = false;
     bool firstContent = true;
     bool firstThink = true;
     bool thinkShown = false;
+
+    Ollama::ChatStats stats;
+    auto tStart = Clock::now();
+    auto tFirst = tStart;
+    auto tLast = tStart;
+    auto tLastStatus = tStart;
+    int chunks = 0;
+    bool firstChunk = true;
+    auto noteChunk = [&] {
+        auto now = Clock::now();
+        if (firstChunk) {
+            tFirst = now;
+            firstChunk = false;
+        }
+        tLast = now;
+        ++chunks;
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - tLastStatus).count() >=
+            250) {
+            double secs = std::chrono::duration<double>(now - tFirst).count();
+            if (secs >= 0.2) {
+                tLastStatus = now;
+                SetStatus(Format(L"生成中… %.1f token/s · %s", chunks / secs, model.c_str()));
+            }
+        }
+    };
+
     try {
         Ollama::ChatStream(
             model, msgs, showThink,
@@ -1218,39 +1246,62 @@ void App::ChatWorker(std::wstring model, std::vector<std::pair<std::string, std:
                     c = c.substr(p);
                 }
                 if (c.empty()) return;
+                noteChunk();
                 acc += c;
                 ChatBot(U82W(c), firstContent && !thinkShown);
                 firstContent = false;
             },
             [&](const std::string& chunk) {
                 if (chunk.empty()) return;
+                noteChunk();
                 thinkShown = true;
                 ChatThink(U82W(chunk), firstThink);
                 firstThink = false;
             },
-            chatStop_, &err, &aborted);
+            chatStop_, &stats, &err, &aborted);
     } catch (AppError& e) {
         err = e.msg;
     }
+
+    double tps = 0;
+    int tokens = 0;
+    if (stats.evalCount > 0 && stats.evalDurationNs > 0) {
+        tokens = (int)stats.evalCount;
+        tps = (double)stats.evalCount * 1e9 / (double)stats.evalDurationNs;
+    } else if (chunks > 0) {
+        double secs = std::chrono::duration<double>(tLast - tFirst).count();
+        if (secs < 0.05) secs = std::chrono::duration<double>(tLast - tStart).count();
+        tokens = chunks;
+        if (secs >= 0.05) tps = chunks / secs;
+    }
+
     std::wstring reply = U82W(acc);
-    Post([this, reply, err, aborted] { ChatFinish(reply, err, aborted); });
+    Post([this, reply, err, aborted, tps, tokens] { ChatFinish(reply, err, aborted, tps, tokens); });
 }
 
-void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted) {
+void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted, double tps, int tokens) {
     generating_ = false;
     SetWindowTextW(btnSend_, L"发送");
     InvalidateRect(btnSend_, nullptr, TRUE);
     if (!err.empty()) {
         ChatError(L"\n[出错] " + err + L"\n");
-        SetWindowTextW(lblStatus_, (L"生成中断：" + err).c_str());
+        std::wstring msg = L"生成中断：" + err;
+        if (tps > 0) msg += Format(L"（%.1f token/s）", tps);
+        SetWindowTextW(lblStatus_, msg.c_str());
         return;
     }
     std::wstring trimmed = Trim(reply);
     if (!trimmed.empty()) messages_.emplace_back("assistant", W2U8(trimmed));
     ChatBot(L"\n", false);
     bool stopped = chatStop_.load() || aborted;
+    std::wstring speed;
+    if (tps > 0) {
+        speed = tokens > 0 ? Format(L" · %.1f token/s（%d tokens）", tps, tokens)
+                           : Format(L" · %.1f token/s", tps);
+    }
     SetWindowTextW(lblStatus_,
-                   Format(L"就绪 · %s%s", chatModelNow_.c_str(), stopped ? L"（已停止）" : L"")
+                   Format(L"就绪 · %s%s%s", chatModelNow_.c_str(), stopped ? L"（已停止）" : L"",
+                          speed.c_str())
                        .c_str());
 }
 

@@ -730,7 +730,7 @@ private:
     void RenderInline(const std::wstring& text, const CharFmt& base, const ParaFmt& pf,
                       bool hasPara);
     void ChatUser(const std::wstring& text);
-    void ChatRole();
+    void ChatRole(const std::wstring& model);
     void ChatBot(const std::wstring& chunk, bool first);
     void ChatThink(const std::wstring& chunk, bool first);
     void ChatError(const std::wstring& text);
@@ -1720,7 +1720,8 @@ void App::RenderHistorySession(const HistorySession& s) {
             rf.color = kMuted;
             rf.bold = true;
             rf.pt = 9;
-            ApplyRich(chat_, L"Agent\n", rf, true, ParaFmt{0, 0, 6, 2});
+            std::wstring role = s.model.empty() ? L"模型" : s.model;
+            ApplyRich(chat_, role + L"\n", rf, true, ParaFmt{0, 0, 6, 2});
 
             if (showThinking_ && !m.thinking.empty()) {
                 CharFmt tf;
@@ -1767,7 +1768,7 @@ void App::ChatUser(const std::wstring& text) {
     Post([this, text, cf, pf] { ApplyRich(chat_, L"你：" + text + L" ", cf, true, pf); });
 }
 
-void App::ChatRole() {
+void App::ChatRole(const std::wstring& model) {
     CharFmt base;
     base.color = kBody;
     Post([this, base] { ApplyRich(chat_, L"\n", base, false, ParaFmt{}); });
@@ -1776,8 +1777,9 @@ void App::ChatRole() {
     cf.bold = true;
     cf.pt = 9;
     ParaFmt pf{0, 0, 6, 2};
-    Post([this, cf, pf] {
-        ApplyRich(chat_, L"Agent\n", cf, true, pf);
+    std::wstring role = model.empty() ? L"模型" : model;
+    Post([this, cf, pf, role] {
+        ApplyRich(chat_, role + L"\n", cf, true, pf);
         chatAnswerStart_ = GetWindowTextLengthW(chat_);
     });
 }
@@ -1829,7 +1831,7 @@ void App::OnSend() {
 
     SetWindowTextW(input_, L"");
     ChatUser(text);
-    ChatRole();
+    ChatRole(model);
 
     messages_.emplace_back("user", W2U8(text));
     if (messages_.size() > 20) {

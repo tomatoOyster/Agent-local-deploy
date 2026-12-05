@@ -2228,12 +2228,12 @@ void App::PaintChatView(HDC dc, const RECT& rc) {
 
             int ty = br.bottom + S(6);
             TextLine(dc, ClockText(item.ts),
-                     RECT{br.right - S(104), ty, br.right - S(42), ty + S(20)}, f9_, kMuted,
+                     RECT{br.right - S(104), ty, br.right - S(40), ty + S(20)}, f9_, kMuted,
                      DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             RECT cp = item.copy;
             OffsetRect(&cp, 0, -scroll);
             if (copyIcon_) {
-                DrawBitmapFit(dc, copyIcon_, cp.left + S(3), cp.top + S(3), S(27), S(27));
+                DrawBitmapFit(dc, copyIcon_, cp.right - S(30), cp.top - S(2), S(27), S(27));
             } else {
                 StrokeRound(dc, RECT{cp.left, cp.top + S(3), cp.left + S(11), cp.top + S(14)},
                             S(3), kMuted);

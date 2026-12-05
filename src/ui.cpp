@@ -1890,16 +1890,16 @@ void App::LayoutChatPage(int w, int h) {
 }
 
 void App::LayoutChatFull(int w, int h) {
-    int margin = S(30);
+    int margin = S(50);
     int sideW = S(270);
     SetWindowPos(sidebar_, nullptr, margin, 0, sideW, h, SWP_NOZORDER);
     SetWindowPos(main_, nullptr, margin + sideW, 0, w - margin - sideW, h, SWP_NOZORDER);
 
     int mw = w - margin - sideW;
-    int inputW = mw - S(60);
+    int inputW = mw - S(100);
     if (inputW < S(420)) inputW = std::max(S(300), mw - S(20));
     int inputH = S(103);
-    int ix = S(30);
+    int ix = S(50);
     int iy = h - inputH - S(40);
     inputRect_ = RECT{ix, iy, ix + inputW, iy + inputH};
 

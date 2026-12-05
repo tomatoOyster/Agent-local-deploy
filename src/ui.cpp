@@ -1923,13 +1923,27 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
     int sr = S(16);
     int sy = rowY + S(16) - sr;
     RECT sendR{sendCx - sr, sy, sendCx + sr, sy + sr * 2};
-    HGDIOBJ oldBrush = SelectObject(dc, Brush(generating_ ? RGB(0x9a, 0xa2, 0xad) : kAccent));
+    bool hasText = !inputPlaceholder_ && GetWindowTextLengthW(input_) > 0;
+    COLORREF sendBg;
+    if (generating_)
+        sendBg = RGB(0x41, 0x76, 0xE6);       // 生成中：深色停止按钮
+    else if (hasText)
+        sendBg = RGB(0x41, 0x76, 0xE6);       // 有内容：深色发送按钮
+    else
+        sendBg = RGB(0xB3, 0xC8, 0xF5);       // 空输入：浅色发送图标
+    HGDIOBJ oldBrush = SelectObject(dc, Brush(sendBg));
     HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
     Ellipse(dc, sendR.left, sendR.top, sendR.right, sendR.bottom);
     SelectObject(dc, oldPen);
     SelectObject(dc, oldBrush);
-    TextLine(dc, generating_ ? L"■" : L"↑", sendR, f11b_, kCard,
-             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (generating_) {
+        int sq = S(11);
+        RECT q{sendCx - sq / 2, rowY + S(16) - sq / 2, sendCx + sq / 2,
+               rowY + S(16) + (sq - sq / 2)};
+        FillRound(dc, q, S(2), kCard);
+    } else {
+        TextLine(dc, L"↑", sendR, f11b_, kCard, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
     cmSend_ = sendR;
 
     RECT hr{w - S(66), S(18), w - S(40), S(44)};
@@ -2811,9 +2825,10 @@ void App::OnSend() {
         return;
     }
 
-    SetWindowTextW(input_, kInputHint);
     inputPlaceholder_ = true;
+    SetWindowTextW(input_, kInputHint);
     SendMessageW(input_, EM_SETSEL, 0, -1);
+    InvalidateRect(input_, nullptr, TRUE);
     ChatUser(text);
     ChatRole(model);
 
@@ -3485,6 +3500,9 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                         inputPlaceholder_ = false;
                         InvalidateRect(input_, nullptr, TRUE);
                     }
+                }
+                if (code == EN_CHANGE || code == EN_KILLFOCUS) {
+                    InvalidateRect(main_, nullptr, TRUE);
                 }
             }
             OnCommand(LOWORD(w), HIWORD(w));

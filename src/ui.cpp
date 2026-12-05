@@ -602,6 +602,82 @@ void DrawBitmapFit(HDC dc, HBITMAP bmp, int x, int y, int w, int h) {
     DeleteDC(mem);
 }
 
+// 4x 超采样绘制发送按钮，避免 GDI 圆/箭头的锯齿。
+void DrawSendButton(HDC dc, const RECT& rc, COLORREF color, bool stop) {
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return;
+    const int ss = 4;
+    int W = w * ss, H = h * ss;
+
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = W;
+    bi.bmiHeader.biHeight = -H;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HDC mem = CreateCompatibleDC(dc);
+    if (!mem) return;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bmp) {
+        DeleteDC(mem);
+        return;
+    }
+    HGDIOBJ oldBmp = SelectObject(mem, bmp);
+    RECT all{0, 0, W, H};
+    FillRect(mem, &all, (HBRUSH)GetStockObject(WHITE_BRUSH));
+
+    HBRUSH brush = CreateSolidBrush(color);
+    HGDIOBJ oldBrush = SelectObject(mem, brush);
+    HGDIOBJ oldPen = SelectObject(mem, GetStockObject(NULL_PEN));
+    Ellipse(mem, 0, 0, W, H);
+
+    if (stop) {
+        double side = W * 0.34;
+        int left = (int)((W - side) / 2.0);
+        int top = (int)((H - side) / 2.0);
+        int right = (int)(left + side);
+        int bottom = (int)(top + side);
+        HGDIOBJ white = SelectObject(mem, GetStockObject(WHITE_BRUSH));
+        RoundRect(mem, left, top, right, bottom, (int)(side * 0.24), (int)(side * 0.24));
+        SelectObject(mem, white);
+    } else {
+        double cx = W / 2.0, cy = H / 2.0;
+        double d = (double)W;
+        double top = cy - d * 0.26;
+        double bottom = cy + d * 0.24;
+        double headY = cy - d * 0.02;
+        double headHalf = d * 0.16;
+        double shaftHalf = d * 0.052;
+        POINT pts[7] = {
+            {(LONG)cx, (LONG)top},
+            {(LONG)(cx + headHalf), (LONG)headY},
+            {(LONG)(cx + shaftHalf), (LONG)headY},
+            {(LONG)(cx + shaftHalf), (LONG)bottom},
+            {(LONG)(cx - shaftHalf), (LONG)bottom},
+            {(LONG)(cx - shaftHalf), (LONG)headY},
+            {(LONG)(cx - headHalf), (LONG)headY},
+        };
+        HGDIOBJ white = SelectObject(mem, GetStockObject(WHITE_BRUSH));
+        Polygon(mem, pts, 7);
+        SelectObject(mem, white);
+    }
+
+    SelectObject(mem, oldPen);
+    SelectObject(mem, oldBrush);
+    DeleteObject(brush);
+
+    SetStretchBltMode(dc, HALFTONE);
+    StretchBlt(dc, rc.left, rc.top, w, h, mem, 0, 0, W, H, SRCCOPY);
+
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+}
+
 LRESULT CALLBACK PanelProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     auto* style = reinterpret_cast<PanelStyle*>(GetWindowLongPtrW(h, GWLP_USERDATA));
     switch (m) {
@@ -1931,19 +2007,7 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
         sendBg = RGB(0x41, 0x76, 0xE6);       // 有内容：深色发送按钮
     else
         sendBg = RGB(0xB3, 0xC8, 0xF5);       // 空输入：浅色发送图标
-    HGDIOBJ oldBrush = SelectObject(dc, Brush(sendBg));
-    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
-    Ellipse(dc, sendR.left, sendR.top, sendR.right, sendR.bottom);
-    SelectObject(dc, oldPen);
-    SelectObject(dc, oldBrush);
-    if (generating_) {
-        int sq = S(11);
-        RECT q{sendCx - sq / 2, rowY + S(16) - sq / 2, sendCx + sq / 2,
-               rowY + S(16) + (sq - sq / 2)};
-        FillRound(dc, q, S(2), kCard);
-    } else {
-        TextLine(dc, L"↑", sendR, f11b_, kCard, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
+    DrawSendButton(dc, sendR, sendBg, generating_);
     cmSend_ = sendR;
 
     RECT hr{w - S(66), S(18), w - S(40), S(44)};

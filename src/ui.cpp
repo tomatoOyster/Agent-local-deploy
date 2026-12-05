@@ -30,10 +30,12 @@ const wchar_t* kProgressClass = L"AgentLocalDeployProgress";
 const wchar_t* kSidebarClass = L"AgentLocalDeploySidebar";
 const wchar_t* kChatMainClass = L"AgentLocalDeployChatMain";
 const wchar_t* kChatViewClass = L"AgentLocalDeployChatView";
+const wchar_t* kCopyTipClass = L"AgentLocalDeployCopyTip";
 const UINT kTaskMsg = WM_APP + 1;
 const UINT kProgressSet = WM_APP + 20;
 const UINT kProgressMarquee = WM_APP + 21;
 const UINT_PTR kSidebarTimer = 1;
+const UINT_PTR kHoverTimer = 2;
 
 
 const wchar_t* kFontFace = L"Microsoft YaHei UI";
@@ -872,6 +874,7 @@ struct ChatViewItem {
     int height = 0;
     RECT bubble{};
     RECT copy{};
+    RECT icon{};
 };
 
 struct Workspace {
@@ -888,6 +891,7 @@ public:
         if (logoSide_) DeleteObject(logoSide_);
         if (logoMain_) DeleteObject(logoMain_);
         if (copyIcon_) DeleteObject(copyIcon_);
+        if (copyTip_) DestroyWindow(copyTip_);
     }
 
     bool Create();
@@ -956,6 +960,9 @@ private:
     void ScrollChat(int delta);
     void PaintChatView(HDC dc, const RECT& rc);
     void OnChatViewClick(int x, int y);
+    void OnChatViewMouseMove(int x, int y);
+    void UpdateCopyTip(int index);
+    void HideCopyTip();
     void CopyToClipboard(const std::wstring& text);
     std::wstring ClockText(int64_t ts) const;
     int MeasureRichHeight(HWND rich, int width);
@@ -964,6 +971,7 @@ private:
     static LRESULT CALLBACK ChatViewProc(HWND h, UINT m, WPARAM w, LPARAM l);
     static LRESULT CALLBACK ChatRichSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
                                              DWORD_PTR ref);
+    static LRESULT CALLBACK CopyTipProc(HWND h, UINT m, WPARAM w, LPARAM l);
     void ForceFullRepaint();
     void LoadWorkspaces(const Config& cfg);
     void AddWorkspace();
@@ -1082,6 +1090,10 @@ private:
     HBITMAP logoSide_ = nullptr;
     HBITMAP logoMain_ = nullptr;
     HBITMAP copyIcon_ = nullptr;
+    HWND copyTip_ = nullptr;
+    int hoverCopyIndex_ = -1;
+    float hoverCopyT_ = 0.0f;
+    bool chatMouseTracking_ = false;
 
     HFONT f16b_ = nullptr, f11b_ = nullptr, f10_ = nullptr, f10b_ = nullptr, f9_ = nullptr,
           f9b_ = nullptr, fMono_ = nullptr;
@@ -1428,6 +1440,21 @@ void App::BuildChatUi() {
     logoSide_ = LoadLogo(S(190), S(48));
     logoMain_ = LoadLogo(S(420), S(107));
     copyIcon_ = (HBITMAP)LoadImageW(hInst_, L"COPYICON", IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+
+    WNDCLASSEXW tipClass{};
+    tipClass.cbSize = sizeof(tipClass);
+    tipClass.hInstance = hInst_;
+    tipClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    tipClass.lpfnWndProc = CopyTipProc;
+    tipClass.lpszClassName = kCopyTipClass;
+    RegisterClassExW(&tipClass);
+    copyTip_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kCopyTipClass, L"复制",
+                               WS_POPUP, 0, 0, S(46), S(30), hwnd_, nullptr, hInst_, this);
+    if (copyTip_) {
+        HRGN region = CreateRoundRectRgn(0, 0, S(46) + 1, S(30) + 1, S(8), S(8));
+        SetWindowRgn(copyTip_, region, TRUE);
+        ShowWindow(copyTip_, SW_HIDE);
+    }
 
     HWND old[] = {chatTopCard_, chatCard_, inputCard_, lblChatCap_, cmbChatModel_,
                   btnRefresh_, btnNew_, btnHistory_, chkThink_, inputHost_, btnSend_, lblHint_};
@@ -2077,6 +2104,9 @@ void App::ClearChatItems() {
     chat_ = nullptr;
     chatScroll_ = 0;
     chatContentH_ = 0;
+    hoverCopyIndex_ = -1;
+    hoverCopyT_ = 0.0f;
+    HideCopyTip();
 }
 
 void App::CreateAiRich(ChatViewItem& item) {
@@ -2135,6 +2165,7 @@ void App::LayoutChatItems() {
             item.y = y;
             item.bubble = RECT{right - bw, y, right, y + bh};
             item.copy = RECT{right - S(120), y + bh + S(2), right, y + bh + S(40)};
+            item.icon = RECT{right - S(30), y + bh + S(2), right - S(3), y + bh + S(29)};
             item.height = bh + S(44);
             y += item.height;
         } else {
@@ -2211,7 +2242,8 @@ void App::CopyToClipboard(const std::wstring& text) {
 void App::PaintChatView(HDC dc, const RECT& rc) {
     Fill(dc, rc, kCard);
     int scroll = chatScroll_;
-    for (const auto& item : chatItems_) {
+    for (size_t idx = 0; idx < chatItems_.size(); ++idx) {
+        const auto& item = chatItems_[idx];
         if (item.user) {
             RECT br = item.bubble;
             OffsetRect(&br, 0, -scroll);
@@ -2230,14 +2262,23 @@ void App::PaintChatView(HDC dc, const RECT& rc) {
             TextLine(dc, ClockText(item.ts),
                      RECT{br.right - S(104), ty, br.right - S(40), ty + S(20)}, f9_, kMuted,
                      DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            RECT cp = item.copy;
-            OffsetRect(&cp, 0, -scroll);
+
+            RECT ir = item.icon;
+            OffsetRect(&ir, 0, -scroll);
+            if ((int)idx == hoverCopyIndex_ && hoverCopyT_ > 0.01f) {
+                RECT hr = ir;
+                InflateRect(&hr, S(2), S(2));
+                int t = (int)(hoverCopyT_ * 255.0f);
+                COLORREF hover = RGB(255 - (255 - 0xf2) * t / 255, 255 - (255 - 0xf3) * t / 255,
+                                     255 - (255 - 0xf4) * t / 255);
+                FillRound(dc, hr, S(6), hover);
+            }
             if (copyIcon_) {
-                DrawBitmapFit(dc, copyIcon_, cp.right - S(30), cp.top, S(27), S(27));
+                DrawBitmapFit(dc, copyIcon_, ir.left, ir.top, S(27), S(27));
             } else {
-                StrokeRound(dc, RECT{cp.left, cp.top + S(3), cp.left + S(11), cp.top + S(14)},
+                StrokeRound(dc, RECT{ir.left, ir.top + S(3), ir.left + S(11), ir.top + S(14)},
                             S(3), kMuted);
-                StrokeRound(dc, RECT{cp.left + S(4), cp.top, cp.left + S(15), cp.top + S(11)},
+                StrokeRound(dc, RECT{ir.left + S(4), ir.top, ir.left + S(15), ir.top + S(11)},
                             S(3), kMuted);
             }
         } else if (!item.model.empty()) {
@@ -2260,6 +2301,44 @@ void App::OnChatViewClick(int x, int y) {
             return;
         }
     }
+}
+
+void App::OnChatViewMouseMove(int x, int y) {
+    POINT p{x, y};
+    int hit = -1;
+    for (size_t i = 0; i < chatItems_.size(); ++i) {
+        if (!chatItems_[i].user) continue;
+        RECT ir = chatItems_[i].icon;
+        OffsetRect(&ir, 0, -chatScroll_);
+        if (PtInRect(&ir, p)) {
+            hit = (int)i;
+            break;
+        }
+    }
+    if (hit == hoverCopyIndex_) return;
+    hoverCopyIndex_ = hit;
+    SetTimer(hwnd_, kHoverTimer, 15, nullptr);
+    if (hit >= 0)
+        UpdateCopyTip(hit);
+    else
+        HideCopyTip();
+    InvalidateRect(chatView_, nullptr, TRUE);
+}
+
+void App::UpdateCopyTip(int index) {
+    if (!copyTip_ || index < 0 || index >= (int)chatItems_.size()) return;
+    RECT ir = chatItems_[index].icon;
+    OffsetRect(&ir, 0, -chatScroll_);
+    int tipW = S(46), tipH = S(30);
+    POINT pt{ir.left + (ir.right - ir.left) / 2 - tipW / 2, ir.bottom + S(4)};
+    ClientToScreen(chatView_, &pt);
+    SetWindowPos(copyTip_, HWND_TOPMOST, pt.x, pt.y, tipW, tipH,
+                 SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    InvalidateRect(copyTip_, nullptr, TRUE);
+}
+
+void App::HideCopyTip() {
+    if (copyTip_) ShowWindow(copyTip_, SW_HIDE);
 }
 
 void App::OnSidebarClick(int x, int y) {
@@ -2551,6 +2630,34 @@ LRESULT CALLBACK App::ChatRichSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_
     return DefSubclassProc(h, m, w, l);
 }
 
+LRESULT CALLBACK App::CopyTipProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    App* app = reinterpret_cast<App*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (m == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        return TRUE;
+    }
+    if (!app) return DefWindowProcW(h, m, w, l);
+    switch (m) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc{};
+            GetClientRect(h, &rc);
+            FillRound(dc, rc, app->S(8), RGB(0x2c, 0x2c, 0x2e));
+            TextLine(dc, L"复制", rc, app->f10_, RGB(255, 255, 255),
+                     DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        default:
+            break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 LRESULT CALLBACK App::ChatViewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     App* app = reinterpret_cast<App*>(GetWindowLongPtrW(h, GWLP_USERDATA));
     if (m == WM_NCCREATE) {
@@ -2573,6 +2680,22 @@ LRESULT CALLBACK App::ChatViewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         case WM_MOUSEWHEEL:
             app->ScrollChat(GET_WHEEL_DELTA_WPARAM(w));
+            return 0;
+        case WM_MOUSEMOVE: {
+            if (!app->chatMouseTracking_) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
+                TrackMouseEvent(&tme);
+                app->chatMouseTracking_ = true;
+            }
+            app->OnChatViewMouseMove(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            app->chatMouseTracking_ = false;
+            app->hoverCopyIndex_ = -1;
+            app->HideCopyTip();
+            SetTimer(app->hwnd_, kHoverTimer, 15, nullptr);
+            InvalidateRect(h, nullptr, TRUE);
             return 0;
         case WM_LBUTTONUP:
             app->OnChatViewClick(GET_X_LPARAM(l), GET_Y_LPARAM(l));
@@ -3842,6 +3965,16 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_TIMER:
+            if (w == kHoverTimer) {
+                float target = hoverCopyIndex_ >= 0 ? 1.0f : 0.0f;
+                hoverCopyT_ += (target - hoverCopyT_) * 0.28f;
+                if (fabs(hoverCopyT_ - target) < 0.01f) {
+                    hoverCopyT_ = target;
+                    KillTimer(hwnd_, kHoverTimer);
+                }
+                InvalidateRect(chatView_, nullptr, TRUE);
+                return 0;
+            }
             if (w == kSidebarTimer) {
                 AnimateSidebar();
                 return 0;

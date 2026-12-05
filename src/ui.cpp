@@ -636,7 +636,7 @@ void DrawSendButton(HDC dc, const RECT& rc, COLORREF color, bool stop) {
     Ellipse(mem, 0, 0, W, H);
 
     if (stop) {
-        double side = W * 0.255;
+        double side = W * 0.34;
         int left = (int)((W - side) / 2.0);
         int top = (int)((H - side) / 2.0);
         int right = (int)(left + side);
@@ -647,9 +647,9 @@ void DrawSendButton(HDC dc, const RECT& rc, COLORREF color, bool stop) {
     } else {
         double cx = W / 2.0, cy = H / 2.0;
         double d = (double)W;
-        double top = cy - d * 0.22;
-        double headY = cy - d * 0.015;
-        double bottom = cy + d * 0.21;
+        double top = cy - d * 0.165;
+        double headY = cy - d * 0.011;
+        double bottom = cy + d * 0.1575;
         double headHalf = d * 0.145;
 
         LOGBRUSH lb{BS_SOLID, RGB(255, 255, 255), 0};

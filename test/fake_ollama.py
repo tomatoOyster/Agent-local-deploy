@@ -51,13 +51,11 @@ class Handler(BaseHTTPRequestHandler):
             chunk({"message": {"role": "assistant", "thinking": "先想一下：用户打了个招呼。"}, "done": False})
             time.sleep(0.2)
             pieces = [
-                "# Markdown 测试\n\n",
-                "这是 **粗体**、*斜体* 和 `inline code`。\n\n",
-                "## 列表\n\n- 第一项\n- 第二项\n\n",
-                "1. 有序一\n2. 有序二\n\n",
-                "```cpp\nint main() { return 0; }\n```\n\n",
-                "> 这是一段引用\n\n",
-                "| 列A | 列B |\n|---|---|\n| 1 | 2 |\n",
+                "# 数学公式测试\n\n",
+                "质能方程 $E=mc^2$，希腊字母 $\\alpha + \\beta = \\gamma$。\n\n",
+                "求和 $\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}$，积分 $\\int_0^\\infty e^{-x} dx = 1$。\n\n",
+                "$$\\frac{a}{b} = \\sqrt{x^2 + y^2}$$\n\n",
+                "集合：$x \\in \\mathbb{R}$，$A \\subseteq B$，$\\forall x > 0$。\n",
             ]
             for piece in pieces:
                 chunk({"message": {"role": "assistant", "content": piece}, "done": False})

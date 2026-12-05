@@ -854,6 +854,7 @@ private:
     void RefreshHistorySidebar();
     void BuildChatUi();
     void LayoutChatFull(int w, int h);
+    void ForceFullRepaint();
     void LoadWorkspaces(const Config& cfg);
     void AddWorkspace();
     void RemoveWorkspace(size_t index);
@@ -939,6 +940,7 @@ private:
     bool chatMode_ = false;
     bool chatEmpty_ = true;
     bool inputPlaceholder_ = true;
+    bool lastMaximized_ = false;
     std::vector<Workspace> workspaces_;
     std::vector<std::wstring> chatModels_;
     std::wstring currentWorkspacePath_;
@@ -1740,8 +1742,27 @@ void App::LayoutChatFull(int w, int h) {
                  SWP_NOZORDER);
 }
 
-void App::UpdateChatEmpty() {
-    chatEmpty_ = messages_.empty() && GetWindowTextLengthW(chat_) == 0;
+void App::ForceFullRepaint() {
+    if (!hwnd_) return;
+    // 最大化/还原后，窗口尺寸、DPI 缓存和所有子控件都可能需要完整重画。
+    RedrawWindow(hwnd_, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+
+    HWND panels[] = {chatPage_, sidebar_, main_, header_, hTab_, pageDeploy_, pageChat_,
+                     chat_, input_};
+    for (HWND panel : panels) {
+        if (!panel) continue;
+        InvalidateRect(panel, nullptr, TRUE);
+        UpdateWindow(panel);
+    }
+    if (chatEmpty_) {
+        InvalidateRect(main_, nullptr, TRUE);
+        UpdateWindow(main_);
+    }
+    UpdateWindow(hwnd_);
+}
+
+void App::UpdateChatEmpty() {    chatEmpty_ = messages_.empty() && GetWindowTextLengthW(chat_) == 0;
     ShowWindow(chat_, chatEmpty_ ? SW_HIDE : SW_SHOW);
     InvalidateRect(main_, nullptr, TRUE);
 }
@@ -3423,9 +3444,17 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_CREATE:
             BuildUi();
             return 0;
-        case WM_SIZE:
+        case WM_SIZE: {
+            bool maximized = (w == SIZE_MAXIMIZED);
+            bool transition = (maximized != lastMaximized_);
+            lastMaximized_ = maximized;
             Layout();
+            if (transition) {
+                // 等窗口状态切换完成后再整体重绘，避免残留旧尺寸的像素。
+                Post([this] { ForceFullRepaint(); });
+            }
             return 0;
+        }
         case WM_TIMER:
             if (w == kSidebarTimer) {
                 AnimateSidebar();

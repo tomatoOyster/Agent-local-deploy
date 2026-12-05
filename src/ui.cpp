@@ -36,6 +36,7 @@ const UINT kProgressSet = WM_APP + 20;
 const UINT kProgressMarquee = WM_APP + 21;
 const UINT_PTR kSidebarTimer = 1;
 const UINT_PTR kHoverTimer = 2;
+const UINT_PTR kHoverPollTimer = 3;
 
 
 const wchar_t* kFontFace = L"Microsoft YaHei UI";
@@ -606,6 +607,19 @@ void DrawBitmapFit(HDC dc, HBITMAP bmp, int x, int y, int w, int h) {
     DeleteDC(mem);
 }
 
+void DrawBitmapTransparent(HDC dc, HBITMAP bmp, int x, int y, int w, int h) {
+    if (!bmp) return;
+    BITMAP bm{};
+    if (!GetObjectW(bmp, sizeof(bm), &bm)) return;
+    HDC mem = CreateCompatibleDC(dc);
+    if (!mem) return;
+    HGDIOBJ old = SelectObject(mem, bmp);
+    SetStretchBltMode(dc, HALFTONE);
+    TransparentBlt(dc, x, y, w, h, mem, 0, 0, bm.bmWidth, bm.bmHeight, RGB(255, 255, 255));
+    SelectObject(mem, old);
+    DeleteDC(mem);
+}
+
 // 4x 超采样绘制发送按钮，避免 GDI 圆/箭头的锯齿。
 void DrawSendButton(HDC dc, const RECT& rc, COLORREF color, bool stop) {
     int w = rc.right - rc.left;
@@ -961,6 +975,8 @@ private:
     void PaintChatView(HDC dc, const RECT& rc);
     void OnChatViewClick(int x, int y);
     void OnChatViewMouseMove(int x, int y);
+    void CheckCopyHover();
+    void SetCopyHoverTarget(int hit);
     void UpdateCopyTip(int index);
     void HideCopyTip();
     void CopyToClipboard(const std::wstring& text);
@@ -2274,7 +2290,7 @@ void App::PaintChatView(HDC dc, const RECT& rc) {
                 FillRound(dc, hr, S(6), hover);
             }
             if (copyIcon_) {
-                DrawBitmapFit(dc, copyIcon_, ir.left, ir.top, S(27), S(27));
+                DrawBitmapTransparent(dc, copyIcon_, ir.left, ir.top, S(27), S(27));
             } else {
                 StrokeRound(dc, RECT{ir.left, ir.top + S(3), ir.left + S(11), ir.top + S(14)},
                             S(3), kMuted);
@@ -2303,6 +2319,17 @@ void App::OnChatViewClick(int x, int y) {
     }
 }
 
+void App::SetCopyHoverTarget(int hit) {
+    if (hit == hoverCopyIndex_) return;
+    hoverCopyIndex_ = hit;
+    SetTimer(hwnd_, kHoverTimer, 15, nullptr);
+    if (hit >= 0)
+        UpdateCopyTip(hit);
+    else
+        HideCopyTip();
+    InvalidateRect(chatView_, nullptr, TRUE);
+}
+
 void App::OnChatViewMouseMove(int x, int y) {
     POINT p{x, y};
     int hit = -1;
@@ -2315,14 +2342,30 @@ void App::OnChatViewMouseMove(int x, int y) {
             break;
         }
     }
-    if (hit == hoverCopyIndex_) return;
-    hoverCopyIndex_ = hit;
-    SetTimer(hwnd_, kHoverTimer, 15, nullptr);
-    if (hit >= 0)
-        UpdateCopyTip(hit);
-    else
-        HideCopyTip();
-    InvalidateRect(chatView_, nullptr, TRUE);
+    SetCopyHoverTarget(hit);
+}
+
+void App::CheckCopyHover() {
+    if (!chatMode_ || !chatView_) return;
+    POINT pt{};
+    GetCursorPos(&pt);
+    RECT cr{};
+    GetWindowRect(chatView_, &cr);
+    int hit = -1;
+    if (PtInRect(&cr, pt)) {
+        POINT cp = pt;
+        ScreenToClient(chatView_, &cp);
+        for (size_t i = 0; i < chatItems_.size(); ++i) {
+            if (!chatItems_[i].user) continue;
+            RECT ir = chatItems_[i].icon;
+            OffsetRect(&ir, 0, -chatScroll_);
+            if (PtInRect(&ir, cp)) {
+                hit = (int)i;
+                break;
+            }
+        }
+    }
+    SetCopyHoverTarget(hit);
 }
 
 void App::UpdateCopyTip(int index) {
@@ -2981,10 +3024,13 @@ void App::SelectTab(int index) {
     ShowWindow(chatPage_, chatMode_ ? SW_SHOW : SW_HIDE);
     Layout();
     if (chatMode_) {
+        SetTimer(hwnd_, kHoverPollTimer, 30, nullptr);
         UpdateChatEmpty();
         InvalidateRect(sidebar_, nullptr, TRUE);
         SetFocus(input_);
     } else {
+        KillTimer(hwnd_, kHoverPollTimer);
+        SetCopyHoverTarget(-1);
         InvalidateRect(hTab_, nullptr, FALSE);
     }
 }
@@ -3965,6 +4011,10 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_TIMER:
+            if (w == kHoverPollTimer) {
+                CheckCopyHover();
+                return 0;
+            }
             if (w == kHoverTimer) {
                 float target = hoverCopyIndex_ >= 0 ? 1.0f : 0.0f;
                 hoverCopyT_ += (target - hoverCopyT_) * 0.28f;

@@ -887,6 +887,7 @@ public:
     ~App() {
         if (logoSide_) DeleteObject(logoSide_);
         if (logoMain_) DeleteObject(logoMain_);
+        if (copyIcon_) DestroyIcon(copyIcon_);
     }
 
     bool Create();
@@ -1080,6 +1081,7 @@ private:
     std::vector<SidebarSessHit> sbSess_;
     HBITMAP logoSide_ = nullptr;
     HBITMAP logoMain_ = nullptr;
+    HICON copyIcon_ = nullptr;
 
     HFONT f16b_ = nullptr, f11b_ = nullptr, f10_ = nullptr, f10b_ = nullptr, f9_ = nullptr,
           f9b_ = nullptr, fMono_ = nullptr;
@@ -1425,6 +1427,8 @@ void App::BuildChatUi() {
     workspaces_.clear();
     logoSide_ = LoadLogo(S(190), S(48));
     logoMain_ = LoadLogo(S(420), S(107));
+    copyIcon_ = (HICON)LoadImageW(hInst_, L"COPYICON", IMAGE_ICON, S(18), S(18),
+                                  LR_DEFAULTCOLOR);
 
     HWND old[] = {chatTopCard_, chatCard_, inputCard_, lblChatCap_, cmbChatModel_,
                   btnRefresh_, btnNew_, btnHistory_, chkThink_, inputHost_, btnSend_, lblHint_};
@@ -2229,10 +2233,15 @@ void App::PaintChatView(HDC dc, const RECT& rc) {
                      DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             RECT cp = item.copy;
             OffsetRect(&cp, 0, -scroll);
-            StrokeRound(dc, RECT{cp.left, cp.top + S(3), cp.left + S(11), cp.top + S(14)},
-                        S(3), kMuted);
-            StrokeRound(dc, RECT{cp.left + S(4), cp.top, cp.left + S(15), cp.top + S(11)},
-                        S(3), kMuted);
+            if (copyIcon_) {
+                DrawIconEx(dc, cp.left + S(3), cp.top, copyIcon_, S(18), S(18), 0, nullptr,
+                           DI_NORMAL);
+            } else {
+                StrokeRound(dc, RECT{cp.left, cp.top + S(3), cp.left + S(11), cp.top + S(14)},
+                            S(3), kMuted);
+                StrokeRound(dc, RECT{cp.left + S(4), cp.top, cp.left + S(15), cp.top + S(11)},
+                            S(3), kMuted);
+            }
         } else if (!item.model.empty()) {
             int y = item.y - scroll;
             if (y > rc.bottom || y + S(20) < rc.top) continue;

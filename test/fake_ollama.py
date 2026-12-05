@@ -50,11 +50,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             chunk({"message": {"role": "assistant", "thinking": "先想一下：用户打了个招呼。"}, "done": False})
             time.sleep(0.2)
-            for piece in ["你好！", "我是", "本地部署", "的模拟回答。"]:
+            pieces = [
+                "# Markdown 测试\n\n",
+                "这是 **粗体**、*斜体* 和 `inline code`。\n\n",
+                "## 列表\n\n- 第一项\n- 第二项\n\n",
+                "1. 有序一\n2. 有序二\n\n",
+                "```cpp\nint main() { return 0; }\n```\n\n",
+                "> 这是一段引用\n\n",
+                "| 列A | 列B |\n|---|---|\n| 1 | 2 |\n",
+            ]
+            for piece in pieces:
                 chunk({"message": {"role": "assistant", "content": piece}, "done": False})
                 time.sleep(0.15)
             chunk({"message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop",
-                   "eval_count": 4, "eval_duration": 800000000,
+                   "eval_count": 64, "eval_duration": 1600000000,
                    "prompt_eval_count": 20, "prompt_eval_duration": 200000000})
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()

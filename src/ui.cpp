@@ -80,6 +80,7 @@ struct CharFmt {
     bool hasBack = false;
     bool bold = false;
     bool italic = false;
+    bool strike = false;
     const wchar_t* face = kFontFace;
     int pt = 10;
 };
@@ -90,6 +91,132 @@ struct ParaFmt {
     int before = 0;
     int after = 0;
 };
+
+// ---------------------------------------------------------------- Markdown
+struct MdSpan {
+    std::wstring text;
+    bool bold = false;
+    bool italic = false;
+    bool code = false;
+    bool strike = false;
+    bool muted = false;
+};
+
+void AddMdSpan(std::vector<MdSpan>& out, const std::wstring& text, bool bold, bool italic,
+               bool code, bool strike, bool muted = false) {
+    if (text.empty()) return;
+    if (!out.empty() && !code && !muted) {
+        MdSpan& b = out.back();
+        if (b.bold == bold && b.italic == italic && b.strike == strike && !b.code && !b.muted) {
+            b.text += text;
+            return;
+        }
+    }
+    MdSpan s;
+    s.text = text;
+    s.bold = bold;
+    s.italic = italic;
+    s.code = code;
+    s.strike = strike;
+    s.muted = muted;
+    out.push_back(std::move(s));
+}
+
+bool IsWordChar(wchar_t c) { return iswalnum(c) != 0 || c == L'_'; }
+
+// 解析行内 Markdown：**粗体**、*斜体*、`代码`、~~删除线~~、[文字](链接)
+void ParseMdInline(const std::wstring& s, bool bold, bool italic, std::vector<MdSpan>& out,
+                   int depth) {
+    if (depth > 6) {
+        AddMdSpan(out, s, bold, italic, false, false);
+        return;
+    }
+    size_t i = 0;
+    while (i < s.size()) {
+        wchar_t c = s[i];
+        if (c == L'\\' && i + 1 < s.size()) {
+            AddMdSpan(out, s.substr(i + 1, 1), bold, italic, false, false);
+            i += 2;
+            continue;
+        }
+        if (c == L'`') {
+            size_t j = s.find(L'`', i + 1);
+            if (j != std::wstring::npos) {
+                AddMdSpan(out, s.substr(i + 1, j - i - 1), bold, italic, true, false);
+                i = j + 1;
+                continue;
+            }
+        }
+        if (c == L'*' && i + 1 < s.size() && s[i + 1] == L'*') {
+            size_t j = s.find(L"**", i + 2);
+            if (j != std::wstring::npos) {
+                ParseMdInline(s.substr(i + 2, j - i - 2), true, italic, out, depth + 1);
+                i = j + 2;
+                continue;
+            }
+        }
+        if (c == L'_' && i + 1 < s.size() && s[i + 1] == L'_') {
+            size_t j = s.find(L"__", i + 2);
+            if (j != std::wstring::npos) {
+                ParseMdInline(s.substr(i + 2, j - i - 2), true, italic, out, depth + 1);
+                i = j + 2;
+                continue;
+            }
+        }
+        if (c == L'~' && i + 1 < s.size() && s[i + 1] == L'~') {
+            size_t j = s.find(L"~~", i + 2);
+            if (j != std::wstring::npos) {
+                AddMdSpan(out, s.substr(i + 2, j - i - 2), bold, italic, false, true);
+                i = j + 2;
+                continue;
+            }
+        }
+        if (c == L'*') {
+            size_t j = s.find(L'*', i + 1);
+            if (j != std::wstring::npos && j > i + 1) {
+                ParseMdInline(s.substr(i + 1, j - i - 1), bold, true, out, depth + 1);
+                i = j + 1;
+                continue;
+            }
+        }
+        if (c == L'_') {
+            bool leftOk = (i == 0 || !IsWordChar(s[i - 1]));
+            bool rightOk = (i + 1 < s.size() && !iswspace(s[i + 1]));
+            if (leftOk && rightOk) {
+                size_t j = s.find(L'_', i + 1);
+                if (j != std::wstring::npos && j > i + 1) {
+                    bool closeOk = (j + 1 >= s.size() || !IsWordChar(s[j + 1]));
+                    if (closeOk) {
+                        ParseMdInline(s.substr(i + 1, j - i - 1), bold, true, out, depth + 1);
+                        i = j + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (c == L'[') {
+            size_t rb = s.find(L"](", i + 1);
+            if (rb != std::wstring::npos) {
+                size_t rp = s.find(L')', rb + 2);
+                if (rp != std::wstring::npos) {
+                    ParseMdInline(s.substr(i + 1, rb - i - 1), bold, italic, out, depth + 1);
+                    AddMdSpan(out, L" (" + s.substr(rb + 2, rp - rb - 2) + L")", false, false,
+                              false, false, true);
+                    i = rp + 1;
+                    continue;
+                }
+            }
+        }
+        size_t j = i + 1;
+        while (j < s.size()) {
+            wchar_t d = s[j];
+            if (d == L'\\' || d == L'`' || d == L'*' || d == L'_' || d == L'~' || d == L'[') break;
+            ++j;
+        }
+        AddMdSpan(out, s.substr(i, j - i), bold, italic, false, false);
+        i = j;
+    }
+}
 
 HBRUSH Brush(COLORREF c) {
     static std::map<COLORREF, HBRUSH> cache;
@@ -283,7 +410,11 @@ private:
     void OnSend();
     void ChatWorker(std::wstring model, std::vector<std::pair<std::string, std::string>> msgs,
                     bool showThink);
-    void ChatFinish(std::wstring reply, std::wstring err, bool aborted, double tps, int tokens);
+    void ChatFinish(std::wstring reply, std::wstring err, bool aborted, double tps, int tokens,
+                    std::wstring think);
+    void RenderMarkdown(const std::wstring& text);
+    void RenderInline(const std::wstring& text, const CharFmt& base, const ParaFmt& pf,
+                      bool hasPara);
     void ChatUser(const std::wstring& text);
     void ChatRole();
     void ChatBot(const std::wstring& chunk, bool first);
@@ -339,6 +470,7 @@ private:
     bool official_ = false;
     bool generating_ = false, deploying_ = false;
     std::wstring chatModelNow_;
+    int chatAnswerStart_ = 0;
     std::atomic<bool> deployStop_{false}, chatStop_{false};
     std::vector<std::pair<std::string, std::string>> messages_;
 
@@ -838,11 +970,12 @@ void App::ApplyRich(HWND h, const std::wstring& text, const CharFmt& cf, bool ha
     if (rich) {
         CHARFORMAT2W c{};
         c.cbSize = sizeof(c);
-        c.dwMask = CFM_COLOR | CFM_BOLD | CFM_ITALIC | CFM_FACE | CFM_SIZE | CFM_BACKCOLOR;
+        c.dwMask = CFM_COLOR | CFM_BOLD | CFM_ITALIC | CFM_FACE | CFM_SIZE | CFM_BACKCOLOR |
+                   CFM_STRIKEOUT;
         c.crTextColor = cf.color;
         c.crBackColor = cf.back;
         c.dwEffects = (cf.bold ? CFE_BOLD : 0) | (cf.italic ? CFE_ITALIC : 0) |
-                      (cf.hasBack ? 0 : CFE_AUTOBACKCOLOR);
+                      (cf.strike ? CFE_STRIKEOUT : 0) | (cf.hasBack ? 0 : CFE_AUTOBACKCOLOR);
         wcsncpy_s(c.szFaceName, cf.face, _TRUNCATE);
         c.yHeight = cf.pt * 20;
         SendMessageW(h, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&c);
@@ -1102,6 +1235,7 @@ void App::RefreshModels(bool async) {
 
 void App::NewChat() {
     messages_.clear();
+    chatAnswerStart_ = 0;
     SendMessageW(chat_, EM_SETREADONLY, FALSE, 0);
     SetWindowTextW(chat_, L"");
     SendMessageW(chat_, EM_SETREADONLY, TRUE, 0);
@@ -1131,7 +1265,10 @@ void App::ChatRole() {
     cf.bold = true;
     cf.pt = 9;
     ParaFmt pf{0, 0, 6, 2};
-    Post([this, cf, pf] { ApplyRich(chat_, L"DeepSeek\n", cf, true, pf); });
+    Post([this, cf, pf] {
+        ApplyRich(chat_, L"DeepSeek\n", cf, true, pf);
+        chatAnswerStart_ = GetWindowTextLengthW(chat_);
+    });
 }
 
 void App::ChatBot(const std::wstring& chunk, bool first) {
@@ -1209,6 +1346,7 @@ void App::ChatWorker(std::wstring model, std::vector<std::pair<std::string, std:
     bool firstContent = true;
     bool firstThink = true;
     bool thinkShown = false;
+    std::wstring thinkAcc;
 
     Ollama::ChatStats stats;
     auto tStart = Clock::now();
@@ -1255,7 +1393,9 @@ void App::ChatWorker(std::wstring model, std::vector<std::pair<std::string, std:
                 if (chunk.empty()) return;
                 noteChunk();
                 thinkShown = true;
-                ChatThink(U82W(chunk), firstThink);
+                std::wstring w = U82W(chunk);
+                if (showThink) thinkAcc += w;
+                ChatThink(w, firstThink);
                 firstThink = false;
             },
             chatStop_, &stats, &err, &aborted);
@@ -1276,13 +1416,243 @@ void App::ChatWorker(std::wstring model, std::vector<std::pair<std::string, std:
     }
 
     std::wstring reply = U82W(acc);
-    Post([this, reply, err, aborted, tps, tokens] { ChatFinish(reply, err, aborted, tps, tokens); });
+    Post([this, reply, err, aborted, tps, tokens, thinkAcc] {
+        ChatFinish(reply, err, aborted, tps, tokens, thinkAcc);
+    });
 }
 
-void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted, double tps, int tokens) {
+void App::RenderInline(const std::wstring& text, const CharFmt& base, const ParaFmt& pf,
+                       bool hasPara) {
+    std::vector<MdSpan> spans;
+    ParseMdInline(text, base.bold, base.italic, spans, 0);
+    if (spans.empty()) {
+        if (hasPara) ApplyRich(chat_, L" ", base, true, pf);
+        return;
+    }
+    bool first = hasPara;
+    for (const MdSpan& sp : spans) {
+        CharFmt cf = base;
+        if (sp.bold) cf.bold = true;
+        if (sp.italic) cf.italic = true;
+        if (sp.strike) cf.strike = true;
+        if (sp.muted) cf.color = kMuted;
+        if (sp.code) {
+            cf.face = L"Consolas";
+            cf.pt = 9;
+            cf.back = RGB(0xef, 0xf2, 0xf7);
+            cf.hasBack = true;
+        }
+        ApplyRich(chat_, sp.text, cf, first, pf);
+        first = false;
+    }
+}
+
+void App::RenderMarkdown(const std::wstring& raw) {
+    std::wstring text;
+    text.reserve(raw.size());
+    for (wchar_t c : raw) {
+        if (c != L'\r') text += c;
+    }
+    size_t lead = 0;
+    while (lead < text.size() && text[lead] == L'\n') ++lead;
+    text.erase(0, lead);
+    if (text.empty()) return;
+
+    std::vector<std::wstring> lines;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t nl = text.find(L'\n', pos);
+        if (nl == std::wstring::npos) {
+            lines.push_back(text.substr(pos));
+            break;
+        }
+        lines.push_back(text.substr(pos, nl - pos));
+        pos = nl + 1;
+    }
+
+    auto isTableSep = [](const std::wstring& t) {
+        if (t.find(L'|') == std::wstring::npos || t.find(L'-') == std::wstring::npos)
+            return false;
+        for (wchar_t c : t) {
+            if (c != L'|' && c != L'-' && c != L':' && c != L' ') return false;
+        }
+        return true;
+    };
+    auto cells = [](const std::wstring& row) {
+        std::wstring s = Trim(row);
+        if (!s.empty() && s.front() == L'|') s.erase(0, 1);
+        if (!s.empty() && s.back() == L'|') s.pop_back();
+        std::vector<std::wstring> out;
+        size_t p = 0;
+        while (true) {
+            size_t q = s.find(L'|', p);
+            if (q == std::wstring::npos) {
+                out.push_back(Trim(s.substr(p)));
+                break;
+            }
+            out.push_back(Trim(s.substr(p, q - p)));
+            p = q + 1;
+        }
+        return out;
+    };
+    auto joinCells = [](const std::vector<std::wstring>& v) {
+        std::wstring s;
+        for (size_t i = 0; i < v.size(); ++i) {
+            if (i) s += L"  │  ";
+            s += v[i];
+        }
+        return s;
+    };
+
+    CharFmt base;
+    base.color = kText;
+    base.pt = 10;
+
+    bool inCode = false;
+    for (size_t li = 0; li < lines.size(); ++li) {
+        const std::wstring& line = lines[li];
+        std::wstring t = Trim(line);
+
+        if (t.rfind(L"```", 0) == 0) {
+            inCode = !inCode;
+            if (!inCode) ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+            continue;
+        }
+        if (inCode) {
+            CharFmt cf;
+            cf.color = kBody;
+            cf.face = L"Consolas";
+            cf.pt = 9;
+            cf.back = RGB(0xed, 0xf1, 0xf7);
+            cf.hasBack = true;
+            ApplyRich(chat_, line + L"\n", cf, true, ParaFmt{10, 10, 0, 0});
+            continue;
+        }
+        if (t.empty()) {
+            ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+            continue;
+        }
+        if (t.find(L'|') != std::wstring::npos && li + 1 < lines.size() &&
+            isTableSep(Trim(lines[li + 1]))) {
+            auto header = cells(line);
+            ++li;
+            CharFmt cf;
+            cf.color = kText;
+            cf.bold = true;
+            cf.face = L"Consolas";
+            cf.pt = 9;
+            cf.back = RGB(0xf6, 0xf8, 0xfb);
+            cf.hasBack = true;
+            ApplyRich(chat_, joinCells(header) + L"\n", cf, true, ParaFmt{4, 4, 4, 0});
+            cf.bold = false;
+            while (li + 1 < lines.size()) {
+                std::wstring row = lines[li + 1];
+                if (Trim(row).empty() || Trim(row).find(L'|') == std::wstring::npos) break;
+                ++li;
+                ApplyRich(chat_, joinCells(cells(row)) + L"\n", cf, false, ParaFmt{4, 4, 0, 0});
+            }
+            ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+            continue;
+        }
+        int level = 0;
+        while (level < 6 && level < (int)t.size() && t[level] == L'#') ++level;
+        if (level > 0 && level < (int)t.size() && t[level] == L' ') {
+            std::wstring h = Trim(t.substr(level + 1));
+            CharFmt hf = base;
+            hf.bold = true;
+            hf.pt = level == 1 ? 15 : (level == 2 ? 13 : 11);
+            ParaFmt hpf{0, 0, level == 1 ? 8 : 6, 4};
+            RenderInline(h, hf, hpf, true);
+            ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+            continue;
+        }
+        if (t == L"---" || t == L"***" || t == L"___") {
+            CharFmt cf = base;
+            cf.color = kMuted;
+            ApplyRich(chat_, L"────────────\n", cf, true, ParaFmt{0, 0, 6, 6});
+            continue;
+        }
+        if (!t.empty() && t[0] == L'>') {
+            std::wstring q = Trim(t.substr(1));
+            CharFmt qf = base;
+            qf.color = kMuted;
+            qf.italic = true;
+            ParaFmt qpf{14, 6, 0, 2};
+            ApplyRich(chat_, L"▎ ", qf, true, qpf);
+            RenderInline(q, qf, qpf, false);
+            ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+            continue;
+        }
+        size_t indent = 0;
+        while (indent < line.size() && (line[indent] == L' ' || line[indent] == L'\t')) ++indent;
+        std::wstring rest = line.substr(indent);
+        bool bullet = rest.size() >= 2 &&
+                      (rest[0] == L'-' || rest[0] == L'*' || rest[0] == L'+') && rest[1] == L' ';
+        size_t numLen = 0;
+        while (numLen < rest.size() && iswdigit(rest[numLen])) ++numLen;
+        bool numbered = numLen > 0 && numLen + 1 < rest.size() &&
+                        (rest[numLen] == L'.' || rest[numLen] == L')') && rest[numLen + 1] == L' ';
+        if (bullet || numbered) {
+            int depth = (int)(indent / 2);
+            ParaFmt lpf{18 + depth * 14, 4, 0, 3};
+            CharFmt mf = base;
+            mf.color = kAccent;
+            mf.bold = true;
+            std::wstring marker, content;
+            if (bullet) {
+                marker = L"• ";
+                content = rest.substr(2);
+            } else {
+                marker = rest.substr(0, numLen + 1) + L" ";
+                content = rest.substr(numLen + 2);
+            }
+            ApplyRich(chat_, marker, mf, true, lpf);
+            RenderInline(content, base, lpf, false);
+            ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+            continue;
+        }
+        RenderInline(line, base, ParaFmt{2, 2, 0, 4}, true);
+        ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+    }
+}
+
+void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted, double tps, int tokens,
+                     std::wstring think) {
     generating_ = false;
     SetWindowTextW(btnSend_, L"发送");
     InvalidateRect(btnSend_, nullptr, TRUE);
+
+    int len = GetWindowTextLengthW(chat_);
+    if (chatAnswerStart_ > 0 && chatAnswerStart_ <= len) {
+        SendMessageW(chat_, EM_SETREADONLY, FALSE, 0);
+        SendMessageW(chat_, EM_SETSEL, chatAnswerStart_, len);
+        SendMessageW(chat_, EM_REPLACESEL, FALSE, (LPARAM)L"");
+        SendMessageW(chat_, EM_SETREADONLY, TRUE, 0);
+    }
+    chatAnswerStart_ = 0;
+
+    if (!think.empty()) {
+        CharFmt tf;
+        tf.color = kThink;
+        tf.pt = 9;
+        std::wstring tn;
+        for (wchar_t c : think) {
+            if (c != L'\r') tn += c;
+        }
+        size_t p = 0;
+        while (p <= tn.size()) {
+            size_t nl = tn.find(L'\n', p);
+            std::wstring line = (nl == std::wstring::npos) ? tn.substr(p) : tn.substr(p, nl - p);
+            ApplyRich(chat_, line + L"\n", tf, true, ParaFmt{6, 6, 0, 3});
+            if (nl == std::wstring::npos) break;
+            p = nl + 1;
+        }
+    }
+    if (!reply.empty()) RenderMarkdown(reply);
+    CharFmt base;
+    base.color = kText;
+    ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+
     if (!err.empty()) {
         ChatError(L"\n[出错] " + err + L"\n");
         std::wstring msg = L"生成中断：" + err;
@@ -1292,7 +1662,6 @@ void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted, double 
     }
     std::wstring trimmed = Trim(reply);
     if (!trimmed.empty()) messages_.emplace_back("assistant", W2U8(trimmed));
-    ChatBot(L"\n", false);
     bool stopped = chatStop_.load() || aborted;
     std::wstring speed;
     if (tps > 0) {

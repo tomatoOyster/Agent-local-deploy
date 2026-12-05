@@ -6,6 +6,7 @@
 struct Config {
     std::wstring model;
     bool showThinking = false;
+    bool saveHistory = true;
 };
 
 Config LoadConfig();

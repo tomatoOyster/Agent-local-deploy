@@ -12,6 +12,7 @@ add_executable(DeepSeekLocal
   src/process.cpp
   src/http.cpp
   src/config.cpp
+  src/history.cpp
   src/ollama.cpp
   src/deploy.cpp
   src/ui.cpp

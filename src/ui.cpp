@@ -3,6 +3,7 @@
 
 #include "config.h"
 #include "deploy.h"
+#include "history.h"
 #include "ollama.h"
 
 #include <commctrl.h>
@@ -25,6 +26,12 @@ const wchar_t* kProgressClass = L"DeepSeekLocalProgress";
 const UINT kTaskMsg = WM_APP + 1;
 const UINT kProgressSet = WM_APP + 20;
 const UINT kProgressMarquee = WM_APP + 21;
+
+const int kHistList = 3000;
+const int kHistOpen = 3001;
+const int kHistDelete = 3002;
+const int kHistClear = 3003;
+const int kHistSave = 3004;
 
 const wchar_t* kFontFace = L"Microsoft YaHei UI";
 
@@ -62,6 +69,7 @@ enum ControlId {
     ID_BTN_NEW,
     ID_CHK_THINK,
     ID_BTN_SEND,
+    ID_BTN_HISTORY,
 };
 
 struct PanelStyle {
@@ -709,6 +717,11 @@ private:
                     bool showThink);
     void ChatFinish(std::wstring reply, std::wstring err, bool aborted, double tps, int tokens,
                     std::wstring think);
+    void ShowHistory();
+    void LoadSession(const std::wstring& id);
+    void RenderHistorySession(const HistorySession& s);
+    static void FillHistoryList(App* app, HWND list, std::vector<std::wstring>& ids);
+    static LRESULT CALLBACK HistoryProc(HWND h, UINT m, WPARAM w, LPARAM l);
     void RenderMarkdown(const std::wstring& text);
     void RenderMathBlock(const std::wstring& tex);
     void RenderInline(const std::wstring& text, const CharFmt& base, const ParaFmt& pf,
@@ -748,7 +761,7 @@ private:
          log_ = nullptr;
 
     HWND chatTopCard_ = nullptr, lblChatCap_ = nullptr, cmbChatModel_ = nullptr,
-         btnRefresh_ = nullptr, btnNew_ = nullptr, chkThink_ = nullptr;
+         btnRefresh_ = nullptr, btnNew_ = nullptr, btnHistory_ = nullptr, chkThink_ = nullptr;
     HWND inputCard_ = nullptr, inputHost_ = nullptr, input_ = nullptr, btnSend_ = nullptr,
          lblHint_ = nullptr;
     HWND chatCard_ = nullptr, chat_ = nullptr;
@@ -765,15 +778,26 @@ private:
 
     std::wstring model_;
     bool showThinking_ = false;
+    bool saveHistory_ = true;
     bool official_ = false;
     bool generating_ = false, deploying_ = false;
     std::wstring chatModelNow_;
     int chatAnswerStart_ = 0;
+    HistoryStore history_;
+    std::wstring currentSessionId_;
     std::atomic<bool> deployStop_{false}, chatStop_{false};
     std::vector<std::pair<std::string, std::string>> messages_;
 
     std::deque<std::function<void()>> tasks_;
     std::mutex tasksMu_;
+};
+
+struct HistoryDlgState {
+    App* app = nullptr;
+    HWND list = nullptr;
+    HWND check = nullptr;
+    std::vector<std::wstring> ids;
+    std::wstring selected;
 };
 
 // ------------------------------------------------------------------ 基础创建
@@ -1011,6 +1035,7 @@ void App::BuildUi() {
     cmbChatModel_ = MakeCombo(chatTopCard_, ID_CMB_CHAT_MODEL);
     btnRefresh_ = MakeButton(chatTopCard_, L"刷新", false, ID_BTN_REFRESH, kCard);
     btnNew_ = MakeButton(chatTopCard_, L"新对话", false, ID_BTN_NEW, kCard);
+    btnHistory_ = MakeButton(chatTopCard_, L"历史", false, ID_BTN_HISTORY, kCard);
     chkThink_ = MakeCheckbox(chatTopCard_, L"显示思考过程", ID_CHK_THINK, kCard);
 
     chatCard_ = MakePanel(pageChat_, kCard, true);
@@ -1030,11 +1055,15 @@ void App::BuildUi() {
     Config cfg = LoadConfig();
     model_ = cfg.model;
     showThinking_ = cfg.showThinking;
+    saveHistory_ = cfg.saveHistory;
     checked_[chkThink_] = showThinking_;
     InvalidateRect(chkThink_, nullptr, TRUE);
     if (!model_.empty()) SelectComboByText(cmbModel_, model_);
     UpdateModelDesc();
     SetWindowTextW(lblStatus_, (L"模型目录：" + Paths::Models().wstring()).c_str());
+
+    std::wstring herr;
+    if (!history_.Load(&herr) && !herr.empty()) AppendLogFile(L"历史加载失败：" + herr);
 
     built_ = true;
     Layout();
@@ -1070,7 +1099,7 @@ void App::UpdateModelDesc() {
     SetWindowTextW(lblModelDesc_, desc.c_str());
 }
 
-void App::SaveCfg() { SaveConfig({model_, showThinking_}); }
+void App::SaveCfg() { SaveConfig({model_, showThinking_, saveHistory_}); }
 
 // ------------------------------------------------------------------ 布局
 
@@ -1182,6 +1211,9 @@ void App::LayoutChatPage(int w, int h) {
     bx += wRefresh + S(8);
     int wNew = TextWidth(f10_, L"新对话") + S(36);
     SetWindowPos(btnNew_, nullptr, bx, comboY, wNew, S(30), SWP_NOZORDER);
+    bx += wNew + S(8);
+    int wHist = TextWidth(f10_, L"历史") + S(36);
+    SetWindowPos(btnHistory_, nullptr, bx, comboY, wHist, S(30), SWP_NOZORDER);
     int wThink = TextWidth(f9_, L"显示思考过程") + S(30);
     SetWindowPos(chkThink_, nullptr, w - wThink - S(16), comboY, wThink, S(30), SWP_NOZORDER);
 
@@ -1533,11 +1565,311 @@ void App::RefreshModels(bool async) {
 
 void App::NewChat() {
     messages_.clear();
+    currentSessionId_.clear();
     chatAnswerStart_ = 0;
     SendMessageW(chat_, EM_SETREADONLY, FALSE, 0);
     SetWindowTextW(chat_, L"");
     SendMessageW(chat_, EM_SETREADONLY, TRUE, 0);
     SetFocus(input_);
+}
+
+void App::FillHistoryList(App* app, HWND list, std::vector<std::wstring>& ids) {
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    ids.clear();
+    if (!app) return;
+    auto ordered = app->history_.Ordered();
+    for (HistorySession* s : ordered) {
+        std::wstring title = s->title;
+        if (title.size() > 36) title = title.substr(0, 36) + L"…";
+        std::wstring item = title + L"   ·   " + HistoryStore::TimeText(s->updated) + L"   ·   " +
+                            std::to_wstring(s->messages.size()) + L" 条";
+        SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)item.c_str());
+        ids.push_back(s->id);
+    }
+    if (ids.empty()) {
+        SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)L"（暂无历史对话）");
+    } else {
+        SendMessageW(list, LB_SETCURSEL, 0, 0);
+    }
+}
+
+void App::ShowHistory() {
+    if (generating_) {
+        Log(L"生成中，暂不能切换历史", Tag::Warn);
+        return;
+    }
+
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = HistoryProc;
+        wc.hInstance = hInst_;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"DeepSeekHistoryDlg";
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+
+    HistoryDlgState st;
+    st.app = this;
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    DWORD exStyle = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+    RECT wr{0, 0, S(720), S(480)};
+    AdjustWindowRectEx(&wr, style, FALSE, exStyle);
+    int ww = wr.right - wr.left;
+    int wh = wr.bottom - wr.top;
+    RECT pr{};
+    GetWindowRect(hwnd_, &pr);
+    int x = pr.left + ((pr.right - pr.left) - ww) / 2;
+    int y = pr.top + ((pr.bottom - pr.top) - wh) / 2;
+
+    HWND dlg = CreateWindowExW(exStyle, L"DeepSeekHistoryDlg", L"历史对话", style, x, y, ww, wh,
+                               hwnd_, nullptr, hInst_, &st);
+    if (!dlg) return;
+    EnableWindow(hwnd_, FALSE);
+    ShowWindow(dlg, SW_SHOW);
+    UpdateWindow(dlg);
+
+    MSG msg;
+    while (IsWindow(dlg) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (!IsDialogMessageW(dlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    EnableWindow(hwnd_, TRUE);
+    SetForegroundWindow(hwnd_);
+    if (!st.selected.empty()) LoadSession(st.selected);
+}
+
+LRESULT CALLBACK App::HistoryProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    HistoryDlgState* st = reinterpret_cast<HistoryDlgState*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (m == WM_CREATE) {
+        CREATESTRUCTW* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+        st = reinterpret_cast<HistoryDlgState*>(cs->lpCreateParams);
+        if (!st) return -1;
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)st);
+        App* app = st->app;
+        RECT rc{};
+        GetClientRect(h, &rc);
+        int pad = app->S(14);
+        int btnH = app->S(30);
+        int listH = rc.bottom - pad * 2 - btnH - app->S(12);
+
+        st->list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
+                                   WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY |
+                                       LBS_NOINTEGRALHEIGHT,
+                                   pad, pad, rc.right - pad * 2, listH, h, (HMENU)kHistList,
+                                   app->hInst_, nullptr);
+        SendMessageW(st->list, WM_SETFONT, (WPARAM)app->f10_, TRUE);
+
+        int by = rc.bottom - pad - btnH;
+        int bw = app->S(82);
+        int gap = app->S(8);
+
+        HWND clearBtn = CreateWindowExW(0, L"BUTTON", L"清空全部",
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, pad, by,
+                                        bw + app->S(24), btnH, h, (HMENU)kHistClear, app->hInst_,
+                                        nullptr);
+        SendMessageW(clearBtn, WM_SETFONT, (WPARAM)app->f10_, TRUE);
+
+        st->check = CreateWindowExW(0, L"BUTTON", L"保存对话历史",
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                                    pad + bw + app->S(38), by + app->S(3), app->S(170), app->S(24),
+                                    h, (HMENU)kHistSave, app->hInst_, nullptr);
+        SendMessageW(st->check, WM_SETFONT, (WPARAM)app->f9_, TRUE);
+        SendMessageW(st->check, BM_SETCHECK, app->saveHistory_ ? BST_CHECKED : BST_UNCHECKED, 0);
+
+        int right = rc.right - pad;
+        HWND closeBtn = CreateWindowExW(0, L"BUTTON", L"关闭",
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                        right - bw, by, bw, btnH, h, (HMENU)IDCANCEL, app->hInst_,
+                                        nullptr);
+        SendMessageW(closeBtn, WM_SETFONT, (WPARAM)app->f10_, TRUE);
+        right -= bw + gap;
+        HWND openBtn = CreateWindowExW(0, L"BUTTON", L"打开",
+                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                                       right - bw, by, bw, btnH, h, (HMENU)kHistOpen, app->hInst_,
+                                       nullptr);
+        SendMessageW(openBtn, WM_SETFONT, (WPARAM)app->f10_, TRUE);
+        right -= bw + gap;
+        HWND delBtn = CreateWindowExW(0, L"BUTTON", L"删除",
+                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                      right - bw, by, bw, btnH, h, (HMENU)kHistDelete, app->hInst_,
+                                      nullptr);
+        SendMessageW(delBtn, WM_SETFONT, (WPARAM)app->f10_, TRUE);
+
+        FillHistoryList(app, st->list, st->ids);
+        SetFocus(st->list);
+        return 0;
+    }
+    if (!st) return DefWindowProcW(h, m, w, l);
+
+    switch (m) {
+        case WM_SIZE: {
+            int cw = LOWORD(l), ch = HIWORD(l);
+            int pad = st->app->S(14);
+            int btnH = st->app->S(30);
+            if (st->list) {
+                MoveWindow(st->list, pad, pad, cw - pad * 2,
+                           ch - pad * 2 - btnH - st->app->S(12), TRUE);
+            }
+            break;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(w);
+            int code = HIWORD(w);
+            App* app = st->app;
+            if (id == kHistList && code == LBN_DBLCLK) {
+                int sel = (int)SendMessageW(st->list, LB_GETCURSEL, 0, 0);
+                if (sel >= 0 && sel < (int)st->ids.size()) {
+                    st->selected = st->ids[sel];
+                    DestroyWindow(h);
+                }
+                return 0;
+            }
+            if (id == kHistOpen || id == IDOK) {
+                int sel = (int)SendMessageW(st->list, LB_GETCURSEL, 0, 0);
+                if (sel >= 0 && sel < (int)st->ids.size()) {
+                    st->selected = st->ids[sel];
+                    DestroyWindow(h);
+                }
+                return 0;
+            }
+            if (id == IDCANCEL) {
+                DestroyWindow(h);
+                return 0;
+            }
+            if (id == kHistDelete) {
+                int sel = (int)SendMessageW(st->list, LB_GETCURSEL, 0, 0);
+                if (sel >= 0 && sel < (int)st->ids.size()) {
+                    if (MessageBoxW(h, L"确定删除选中的历史对话？", L"删除历史",
+                                    MB_YESNO | MB_ICONWARNING) == IDYES) {
+                        std::wstring sid = st->ids[sel];
+                        app->history_.Remove(sid);
+                        if (app->currentSessionId_ == sid) app->currentSessionId_.clear();
+                        std::wstring err;
+                        if (!app->history_.Save(&err))
+                            MessageBoxW(h, (L"保存历史失败：" + err).c_str(), L"错误",
+                                        MB_OK | MB_ICONERROR);
+                        FillHistoryList(app, st->list, st->ids);
+                    }
+                }
+                return 0;
+            }
+            if (id == kHistClear) {
+                if (MessageBoxW(h, L"确定清空全部历史对话？此操作不可恢复。", L"清空历史",
+                                MB_YESNO | MB_ICONWARNING) == IDYES) {
+                    app->history_.Clear();
+                    app->currentSessionId_.clear();
+                    std::wstring err;
+                    if (!app->history_.Save(&err))
+                        MessageBoxW(h, (L"保存历史失败：" + err).c_str(), L"错误",
+                                    MB_OK | MB_ICONERROR);
+                    FillHistoryList(app, st->list, st->ids);
+                }
+                return 0;
+            }
+            if (id == kHistSave) {
+                app->saveHistory_ =
+                    SendMessageW(st->check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                if (!app->saveHistory_) app->currentSessionId_.clear();
+                app->SaveCfg();
+                return 0;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            DestroyWindow(h);
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+void App::LoadSession(const std::wstring& id) {
+    HistorySession* s = history_.Find(id);
+    if (!s) return;
+
+    SendMessageW(chat_, EM_SETREADONLY, FALSE, 0);
+    SetWindowTextW(chat_, L"");
+    SendMessageW(chat_, EM_SETREADONLY, TRUE, 0);
+    chatAnswerStart_ = 0;
+    messages_.clear();
+    currentSessionId_ = s->id;
+    RenderHistorySession(*s);
+
+    if (!s->model.empty()) {
+        SelectComboByText(cmbChatModel_, s->model);
+        if (ComboText(cmbChatModel_) != s->model)
+            Log(L"历史模型 " + s->model + L" 当前不可用，仅查看", Tag::Warn);
+    }
+
+    int len = GetWindowTextLengthW(chat_);
+    SendMessageW(chat_, EM_SETSEL, len, len);
+    SendMessageW(chat_, EM_SCROLLCARET, 0, 0);
+    SetWindowTextW(lblStatus_,
+                   Format(L"已加载历史 · %s%s", s->title.c_str(),
+                          s->model.empty() ? L"" : (L" · " + s->model).c_str())
+                       .c_str());
+    SetFocus(input_);
+}
+
+void App::RenderHistorySession(const HistorySession& s) {
+    CharFmt base;
+    base.color = kBody;
+    for (const auto& m : s.messages) {
+        if (m.role == L"user") {
+            ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+            CharFmt cf;
+            cf.color = kAccentD;
+            cf.back = kUserBg;
+            cf.hasBack = true;
+            cf.bold = true;
+            cf.pt = 10;
+            ParaFmt pf{12, 12, 8, 8};
+            ApplyRich(chat_, L"你：" + m.content + L" ", cf, true, pf);
+            messages_.emplace_back("user", W2U8(m.content));
+        } else if (m.role == L"assistant") {
+            ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+            CharFmt rf;
+            rf.color = kMuted;
+            rf.bold = true;
+            rf.pt = 9;
+            ApplyRich(chat_, L"DeepSeek\n", rf, true, ParaFmt{0, 0, 6, 2});
+
+            if (showThinking_ && !m.thinking.empty()) {
+                CharFmt tf;
+                tf.color = kThink;
+                tf.pt = 9;
+                std::wstring tn;
+                for (wchar_t c : m.thinking) {
+                    if (c != L'\r') tn += c;
+                }
+                size_t p = 0;
+                while (p <= tn.size()) {
+                    size_t nl = tn.find(L'\n', p);
+                    std::wstring line =
+                        (nl == std::wstring::npos) ? tn.substr(p) : tn.substr(p, nl - p);
+                    ApplyRich(chat_, line + L"\n", tf, true, ParaFmt{6, 6, 0, 3});
+                    if (nl == std::wstring::npos) break;
+                    p = nl + 1;
+                }
+            }
+            RenderMarkdown(m.content);
+            if (m.aborted) {
+                CharFmt af;
+                af.color = kMuted;
+                af.pt = 9;
+                ApplyRich(chat_, L"（已停止）\n", af, false, ParaFmt{});
+            }
+            ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+            messages_.emplace_back("assistant", W2U8(m.content));
+        }
+    }
 }
 
 void App::ChatUser(const std::wstring& text) {
@@ -1621,6 +1953,19 @@ void App::OnSend() {
     messages_.emplace_back("user", W2U8(text));
     if (messages_.size() > 20) {
         messages_.erase(messages_.begin(), messages_.begin() + (messages_.size() - 20));
+    }
+
+    if (saveHistory_) {
+        if (currentSessionId_.empty() || !history_.Find(currentSessionId_)) {
+            currentSessionId_ = history_.Create(model, text);
+        }
+        HistoryMessage hm;
+        hm.role = L"user";
+        hm.content = text;
+        hm.ts = HistoryStore::Now();
+        history_.AddMessage(currentSessionId_, hm);
+        std::wstring herr;
+        if (!history_.Save(&herr)) Log(L"历史保存失败：" + herr, Tag::Warn);
     }
 
     chatStop_ = false;
@@ -2014,6 +2359,19 @@ void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted, double 
     std::wstring trimmed = Trim(reply);
     if (!trimmed.empty()) messages_.emplace_back("assistant", W2U8(trimmed));
     bool stopped = chatStop_.load() || aborted;
+    if (saveHistory_ && !currentSessionId_.empty() && !trimmed.empty()) {
+        HistoryMessage hm;
+        hm.role = L"assistant";
+        hm.content = trimmed;
+        hm.thinking = think;
+        hm.tps = tps;
+        hm.tokens = tokens;
+        hm.aborted = stopped;
+        hm.ts = HistoryStore::Now();
+        history_.AddMessage(currentSessionId_, hm);
+        std::wstring herr;
+        if (!history_.Save(&herr)) Log(L"历史保存失败：" + herr, Tag::Warn);
+    }
     std::wstring speed;
     if (tps > 0) {
         speed = tokens > 0 ? Format(L" · %.1f token/s（%d tokens）", tps, tokens)
@@ -2056,6 +2414,8 @@ void App::OnClose() {
     deployStop_ = true;
     chatStop_ = true;
     SaveCfg();
+    std::wstring herr;
+    history_.Save(&herr);
     DestroyWindow(hwnd_);
 }
 
@@ -2092,6 +2452,9 @@ void App::OnCommand(int id, int code) {
             break;
         case ID_BTN_NEW:
             if (code == BN_CLICKED) NewChat();
+            break;
+        case ID_BTN_HISTORY:
+            if (code == BN_CLICKED) ShowHistory();
             break;
         case ID_BTN_SEND:
             if (code == BN_CLICKED) OnSend();

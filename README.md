@@ -2,9 +2,11 @@
   <img src="docs/hfsdr-logo.png" alt="HFSDR.CN" width="520">
 </p>
 
-# 本项目实际由HFSDRCN项目组维护
+# 本项目实际由HFSDRCN BA3RZL维护
 
-- [官网](https://hfsdr.cn)
+项目作者**Raccoon**实际并未参与开发与维护，开发及维护由**HFSDRCN BA3RZL**
+
+- [HFSDRCN项目组官网](https://hfsdr.cn)
 
 
 # DeepSeek 本地一键部署 · C++/Win32 版
@@ -19,7 +21,7 @@
 `user32` / `gdi32` / `comctl32` / `winhttp` / `advapi32` / `shell32` / `ws2_32`。
 
 - 程序：`DeepSeek本地部署.exe`（约 3.5MB，x64，静态链接）
-- 源码：17 个文件、约 3800 行（`src/`）
+- 源码：19 个文件、约 5100 行（`src/`）
 - 运行环境：首次部署时按需下载，不随包分发
 - 配置与日志：`config.json`、`deploy.log`，与原 Python 版兼容
 
@@ -76,6 +78,7 @@
 - 用户消息气泡、角色行、错误提示分色显示
 - Enter 发送、Shift+Enter 换行、生成中可停止
 - 对话页模型下拉框，按体积自动选择可用模型
+- 历史对话：本地保存、打开、删除、清空，重启后不丢
 - 新对话一键清空上下文
 
 **工程**
@@ -113,13 +116,14 @@ cpp/
 ├─ build.ps1               一键编译（MinGW-w64 g++）
 ├─ build.bat               调用 build.ps1 的批处理
 ├─ CMakeLists.txt          CMake 工程（可选）
-├─ src/                    源码（17 个文件，约 3800 行）
+├─ src/                    源码（19 个文件，约 5100 行）
 │  ├─ main.cpp             入口：GUI / --selftest / --deploy / --sha256
 │  ├─ common.h/.cpp        编码、路径、环境探测、代理、SHA256、通用工具
 │  ├─ json.h/.cpp          极简 JSON 解析/序列化
 │  ├─ process.h/.cpp       子进程 + 管道输出（安装、serve、create、tar）
 │  ├─ http.h/.cpp          WinHTTP：GET/POST、NDJSON 流、断点续传下载
 │  ├─ config.h/.cpp        config.json 读写（UTF-8，兼容 BOM）
+│  ├─ history.h/.cpp       历史对话存储（JSON、原子写、容量上限）
 │  ├─ ollama.h/.cpp        Ollama 定位/启动/模型列表/pull/chat/create
 │  ├─ deploy.h/.cpp        模型清单、运行环境下载、SHA 校验、部署流水线、自检
 │  └─ ui.h/.cpp            Win32 界面（自绘控件、聊天气泡）
@@ -142,6 +146,8 @@ cpp/
 ├─ downloads/              下载缓存
 │  ├─ ollama.zip           运行环境安装包（成功解压后删除）
 │  └─ gguf/                临时 GGUF（注册后删除）
+├─ history/
+│  └─ sessions.json        历史对话（本地明文）
 ├─ deploy.log              运行日志（追加写入）
 └─ selftest.txt            自检输出（--selftest）
 ```
@@ -285,7 +291,8 @@ be684af9917fa78439d576ee5c7611f38fbee5a641e3d2de0c6ad33009377dbe
 
 - **模型下拉框**：列出 `/api/tags` 中的模型；刷新时优先选部署页模型，否则选体积最小的 DeepSeek
 - **刷新**：重新读取模型列表
-- **新对话**：清空当前上下文和聊天区
+- **新对话**：清空当前上下文和聊天区（历史仍保留）
+- **历史**：打开本地历史列表，可加载、删除、清空；可切换是否保存历史
 - **显示思考过程**：勾选后显示 DeepSeek-R1 的 `thinking` 内容（灰色小字）
 - **Markdown 渲染**：回答结束后统一排版标题、粗体/斜体、行内代码、代码块、列表、引用、表格；流式阶段显示原始符号
 - **LaTeX 公式**：`$E=mc^2$`、`$$\frac{a}{b}$$` 等转换为 Unicode 符号显示，不依赖 MathJax/第三方库
@@ -379,7 +386,8 @@ DeepSeek本地部署.exe [选项]
 ```json
 {
   "model": "deepseek-r1:7b",
-  "show_thinking": false
+  "show_thinking": false,
+  "save_history": true
 }
 ```
 
@@ -387,6 +395,7 @@ DeepSeek本地部署.exe [选项]
 |---|---|---|
 | `model` | string | 当前选择/部署的模型 |
 | `show_thinking` | bool | 对话页是否显示思考过程 |
+| `save_history` | bool | 是否把对话保存到 `history\sessions.json` |
 
 说明：
 
@@ -405,6 +414,7 @@ DeepSeek本地部署.exe [选项]
 | `models\` | Ollama 模型（blobs/manifests） | 每个模型约等于其 GGUF 大小 |
 | `downloads\ollama.zip` | 运行环境安装包 | 约 1.88GB；成功解压后自动删除 |
 | `downloads\gguf\` | 临时 GGUF | 注册成功后自动删除 |
+| `history\sessions.json` | 历史对话 | 纯文本 JSON，最多 200 个会话 |
 | `deploy.log` | 运行日志 | 追加写入，不自动清理 |
 | `selftest.txt` | 自检输出 | `--selftest` 生成 |
 
@@ -664,6 +674,7 @@ num_ctx 4096
 - 输出速度：假服务返回 `eval_count=64`、`eval_duration=1.6s`，状态栏显示 `40.0 token/s（64 tokens）`
 - Markdown 渲染：标题、粗体、斜体、行内代码、代码块、有序/无序列表、引用、表格均按格式显示
 - LaTeX 公式：`$E=mc^2$` → `E=mc²`，希腊字母/求和/积分/集合符号/上下标/根式均正确转换显示
+- 历史对话：发送后写入 `history\sessions.json`；重启后从历史打开可回放 Markdown/LaTeX；继续追问追加到同一会话（2→4 条）
   - 服务未启动时红色错误提示
 - 真实点击：
   - 标签页切换
@@ -785,6 +796,8 @@ MinGW 工具在含中文的绝对路径上可能打不开文件。请使用 `bui
 - 上下文按条数截断，长对话会被 `num_ctx` 截断
 - Markdown 在回答结束后统一渲染，流式生成过程中会短暂显示原始符号
 - LaTeX 只做符号级转换：`\frac` / `\sqrt` 用线性写法，不做分式堆叠、矩阵、多行公式等完整排版
+- 历史对话为本地明文 JSON；多开程序时后保存的窗口可能覆盖先保存的历史
+- 历史最多保留 200 个会话、单会话最多 400 条消息，超出后自动裁剪
 - 无自动更新、无多语言、无主题切换
 - 纯 CPU 时速度受硬件限制；7B 在无独显机器上约 5-10 字/秒（视 CPU 而定）
 
@@ -809,6 +822,9 @@ powershell -File test\test_deploy_install.ps1
 
 # 对话速度显示（需先启动 fake_ollama.py；会打开临时窗口）
 powershell -File test\test_tps.ps1
+
+# 历史对话保存/重载（需先启动 fake_ollama.py；会打开临时窗口）
+powershell -File test\test_history.ps1
 ```
 
 注意：
@@ -821,6 +837,7 @@ powershell -File test\test_tps.ps1
 ## 变更记录
 
 ### 2026-12-05
+- 新增本地历史对话：自动保存、历史列表、加载回放、删除、清空、保存开关
 - 添加 CC BY-NC 4.0 许可（LICENSE / NOTICE）
 - 新增 LaTeX 数学公式显示：`$...$` / `$$...$$` / `\(...\)` / `\[...\]` 转 Unicode 符号（希腊字母、运算符、上下标、根式/分式线性写法）
 - 新增对话 Markdown 渲染：标题、粗体/斜体、行内代码、代码块、列表、引用、表格、链接
@@ -857,11 +874,10 @@ powershell -File test\test_tps.ps1
 本项目采用 **Creative Commons Attribution-NonCommercial 4.0 International**（CC BY-NC 4.0）许可。
 
 - **允许**：以非商业目的复制、分发、修改、演绎本作品
-- **要求**：注明作者 **aywq / HFSDR.CN** 与来源，说明是否修改；不得增加额外法律或技术限制
+- **要求**：注明作者 **Raccoon** 与来源，说明是否修改；不得增加额外法律或技术限制
 - **禁止**：将本作品用于主要目的为商业利益或金钱报酬的用途
 - **完整条款**：[LICENSE](LICENSE)（法律条款）、[NOTICE](NOTICE)（署名说明）
-- 许可主页：https://creativecommons.org/licenses/by-nc/4.0/
 
 商业使用需另行获得作者授权。
 
-> 说明：CC BY-NC 4.0 是作品/内容许可，不是 OSI 认可的开源软件许可，也不包含专利授权；软件分发场景如需更标准的软件许可，可考虑改为 MIT/Apache-2.0 等。Ollama、DeepSeek 模型、系统字体等第三方组件遵循其各自许可，不在本项目 CC BY-NC 4.0 的授权范围内。
+> 说明：Ollama、DeepSeek 模型、系统字体等第三方组件遵循其各自许可，不在本项目 CC BY-NC 4.0 的授权范围内。

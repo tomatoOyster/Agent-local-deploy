@@ -23,6 +23,7 @@ Config LoadConfig() {
     Json root = Json::Parse(text);
     if (const Json* m = root.Find("model")) cfg.model = U82W(m->AsStr());
     if (const Json* s = root.Find("show_thinking")) cfg.showThinking = s->AsBool();
+    if (const Json* h = root.Find("save_history")) cfg.saveHistory = h->AsBool();
     return cfg;
 }
 
@@ -30,6 +31,7 @@ void SaveConfig(const Config& cfg) {
     Json root = Json::MakeObject();
     root["model"] = Json::MakeString(W2U8(cfg.model));
     root["show_thinking"] = Json::MakeBool(cfg.showThinking);
+    root["save_history"] = Json::MakeBool(cfg.saveHistory);
     std::string text = root.Dump(true);
 
     FILE* f = _wfopen(Paths::ConfigFile().c_str(), L"wb");

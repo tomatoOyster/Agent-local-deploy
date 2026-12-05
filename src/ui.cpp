@@ -1898,7 +1898,7 @@ void App::LayoutChatFull(int w, int h) {
     int mw = w - margin - sideW;
     int inputW = mw - S(100);
     if (inputW < S(420)) inputW = std::max(S(300), mw - S(20));
-    int inputH = S(103);
+    int inputH = S(106);
     int ix = S(50);
     int iy = h - inputH - S(40);
     inputRect_ = RECT{ix, iy, ix + inputW, iy + inputH};

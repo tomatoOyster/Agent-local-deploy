@@ -13,7 +13,7 @@
 
 ![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)
 
-> 编译好的程序请到本仓库的 **Releases** 页面下载（V1.2.0 测试版）。
+> 编译好的程序请到本仓库的 **Releases** 页面下载（最新测试版）。
 
 一个用 **C++ 和纯 Win32 API** 写的本地大模型部署工具：自动准备 Ollama 运行环境、下载并注册 DeepSeek-R1 模型、提供本地对话窗口。推理和对话全部在本机完成，不上传聊天内容。
 

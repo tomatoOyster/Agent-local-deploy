@@ -1465,9 +1465,9 @@ void App::BuildChatUi() {
     tipClass.lpszClassName = kCopyTipClass;
     RegisterClassExW(&tipClass);
     copyTip_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kCopyTipClass, L"复制",
-                               WS_POPUP, 0, 0, S(46), S(30), hwnd_, nullptr, hInst_, this);
+                               WS_POPUP, 0, 0, S(31), S(20), hwnd_, nullptr, hInst_, this);
     if (copyTip_) {
-        HRGN region = CreateRoundRectRgn(0, 0, S(46) + 1, S(30) + 1, S(8), S(8));
+        HRGN region = CreateRoundRectRgn(0, 0, S(31) + 1, S(20) + 1, S(6), S(6));
         SetWindowRgn(copyTip_, region, TRUE);
         ShowWindow(copyTip_, SW_HIDE);
     }
@@ -2180,9 +2180,9 @@ void App::LayoutChatItems() {
             int right = cw - S(12);
             item.y = y;
             item.bubble = RECT{right - bw, y, right, y + bh};
-            item.copy = RECT{right - S(120), y + bh + S(2), right, y + bh + S(40)};
-            item.icon = RECT{right - S(30), y + bh + S(2), right - S(3), y + bh + S(29)};
-            item.height = bh + S(44);
+            item.copy = RECT{right - S(120), y + bh + S(4), right, y + bh + S(42)};
+            item.icon = RECT{right - S(30), y + bh + S(4), right - S(3), y + bh + S(31)};
+            item.height = bh + S(46);
             y += item.height;
         } else {
             int labelH = item.model.empty() ? 0 : S(20);
@@ -2274,7 +2274,7 @@ void App::PaintChatView(HDC dc, const RECT& rc) {
                       DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
             SelectObject(dc, old);
 
-            int ty = br.bottom + S(6);
+            int ty = br.bottom + S(8);
             TextLine(dc, ClockText(item.ts),
                      RECT{br.right - S(104), ty, br.right - S(40), ty + S(20)}, f9_, kMuted,
                      DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
@@ -2283,7 +2283,7 @@ void App::PaintChatView(HDC dc, const RECT& rc) {
             OffsetRect(&ir, 0, -scroll);
             if ((int)idx == hoverCopyIndex_ && hoverCopyT_ > 0.01f) {
                 RECT hr = ir;
-                InflateRect(&hr, S(2), S(2));
+                InflateRect(&hr, S(3) / 2, S(3) / 2);
                 int t = (int)(hoverCopyT_ * 255.0f);
                 COLORREF hover = RGB(255 - (255 - 0xf2) * t / 255, 255 - (255 - 0xf3) * t / 255,
                                      255 - (255 - 0xf4) * t / 255);
@@ -2372,7 +2372,7 @@ void App::UpdateCopyTip(int index) {
     if (!copyTip_ || index < 0 || index >= (int)chatItems_.size()) return;
     RECT ir = chatItems_[index].icon;
     OffsetRect(&ir, 0, -chatScroll_);
-    int tipW = S(46), tipH = S(30);
+    int tipW = S(31), tipH = S(20);
     POINT pt{ir.left + (ir.right - ir.left) / 2 - tipW / 2, ir.bottom + S(4)};
     ClientToScreen(chatView_, &pt);
     SetWindowPos(copyTip_, HWND_TOPMOST, pt.x, pt.y, tipW, tipH,
@@ -2689,8 +2689,8 @@ LRESULT CALLBACK App::CopyTipProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             HDC dc = BeginPaint(h, &ps);
             RECT rc{};
             GetClientRect(h, &rc);
-            FillRound(dc, rc, app->S(8), RGB(0x2c, 0x2c, 0x2e));
-            TextLine(dc, L"复制", rc, app->f10_, RGB(255, 255, 255),
+            FillRound(dc, rc, app->S(6), RGB(0x2c, 0x2c, 0x2e));
+            TextLine(dc, L"复制", rc, app->f9_, RGB(255, 255, 255),
                      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             EndPaint(h, &ps);
             return 0;

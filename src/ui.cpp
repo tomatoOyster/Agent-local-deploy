@@ -887,7 +887,7 @@ public:
     ~App() {
         if (logoSide_) DeleteObject(logoSide_);
         if (logoMain_) DeleteObject(logoMain_);
-        if (copyIcon_) DestroyIcon(copyIcon_);
+        if (copyIcon_) DeleteObject(copyIcon_);
     }
 
     bool Create();
@@ -1081,7 +1081,7 @@ private:
     std::vector<SidebarSessHit> sbSess_;
     HBITMAP logoSide_ = nullptr;
     HBITMAP logoMain_ = nullptr;
-    HICON copyIcon_ = nullptr;
+    HBITMAP copyIcon_ = nullptr;
 
     HFONT f16b_ = nullptr, f11b_ = nullptr, f10_ = nullptr, f10b_ = nullptr, f9_ = nullptr,
           f9b_ = nullptr, fMono_ = nullptr;
@@ -1427,8 +1427,7 @@ void App::BuildChatUi() {
     workspaces_.clear();
     logoSide_ = LoadLogo(S(190), S(48));
     logoMain_ = LoadLogo(S(420), S(107));
-    copyIcon_ = (HICON)LoadImageW(hInst_, L"COPYICON", IMAGE_ICON, S(18), S(18),
-                                  LR_DEFAULTCOLOR);
+    copyIcon_ = (HBITMAP)LoadImageW(hInst_, L"COPYICON", IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
 
     HWND old[] = {chatTopCard_, chatCard_, inputCard_, lblChatCap_, cmbChatModel_,
                   btnRefresh_, btnNew_, btnHistory_, chkThink_, inputHost_, btnSend_, lblHint_};
@@ -2135,8 +2134,8 @@ void App::LayoutChatItems() {
             int right = cw - S(12);
             item.y = y;
             item.bubble = RECT{right - bw, y, right, y + bh};
-            item.copy = RECT{right - S(24), y + bh + S(6), right, y + bh + S(28)};
-            item.height = bh + S(30);
+            item.copy = RECT{right - S(120), y + bh + S(2), right, y + bh + S(40)};
+            item.height = bh + S(44);
             y += item.height;
         } else {
             int labelH = item.model.empty() ? 0 : S(20);
@@ -2229,13 +2228,12 @@ void App::PaintChatView(HDC dc, const RECT& rc) {
 
             int ty = br.bottom + S(6);
             TextLine(dc, ClockText(item.ts),
-                     RECT{br.right - S(92), ty, br.right - S(30), ty + S(20)}, f9_, kMuted,
+                     RECT{br.right - S(104), ty, br.right - S(42), ty + S(20)}, f9_, kMuted,
                      DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             RECT cp = item.copy;
             OffsetRect(&cp, 0, -scroll);
             if (copyIcon_) {
-                DrawIconEx(dc, cp.left + S(3), cp.top, copyIcon_, S(18), S(18), 0, nullptr,
-                           DI_NORMAL);
+                DrawBitmapFit(dc, copyIcon_, cp.left + S(3), cp.top + S(3), S(27), S(27));
             } else {
                 StrokeRound(dc, RECT{cp.left, cp.top + S(3), cp.left + S(11), cp.top + S(14)},
                             S(3), kMuted);

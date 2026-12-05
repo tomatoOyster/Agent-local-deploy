@@ -137,7 +137,7 @@ cpp/
 ├─ res/
 │  ├─ app.rc               资源脚本
 │  ├─ logo.bmp             内置 HFSDR 标识（编译进 exe）
-│  ├─ copy.ico             用户提供的复制图标（编译进 exe）
+│  ├─ copy.bmp            用户提供的复制图标（编译进 exe）
 │  └─ app.manifest         Common Controls v6 + DPI 感知 + longPathAware
 ├─ docs/                   界面截图
 ├─ test/                   开发用假 Ollama 服务与自动化测试

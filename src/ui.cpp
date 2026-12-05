@@ -1900,7 +1900,7 @@ void App::LayoutChatFull(int w, int h) {
     if (inputW < S(420)) inputW = std::max(S(300), mw - S(20));
     int inputH = S(106);
     int ix = S(50);
-    int iy = h - inputH - S(40);
+    int iy = h - inputH - S(93);
     inputRect_ = RECT{ix, iy, ix + inputW, iy + inputH};
 
     SetWindowPos(input_, nullptr, ix + S(20), iy + S(12), inputW - S(40), S(40),
@@ -2058,8 +2058,8 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
     }
 
     RECT ir = inputRect_;
-    FillRound(dc, ir, S(16), kCard);
-    StrokeRound(dc, ir, S(16), RGB(0xe4, 0xe7, 0xec));
+    FillRound(dc, ir, S(20), kCard);
+    StrokeRound(dc, ir, S(20), RGB(0xe4, 0xe7, 0xec));
 
     int rowY = ir.bottom - S(38);
     std::wstring wsName = L"选择工作区";

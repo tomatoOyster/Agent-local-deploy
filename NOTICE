@@ -1,0 +1,23 @@
+DeepSeek 本地一键部署（DeepSeekLocalDeploy）
+Copyright (c) 2026 aywq / HFSDR.CN
+
+源代码：https://github.com/tomatoOyster/deepseek-local-deploy
+
+许可：Creative Commons Attribution-NonCommercial 4.0 International
+（CC BY-NC 4.0），完整法律条款见 LICENSE 文件。
+
+你可以自由地：
+
+- 共享：以任何媒介或格式复制、发行本作品
+- 演绎：修改、转换、基于本作品进行创作
+
+但必须遵守：
+
+- 署名：注明作者 aywq / HFSDR.CN 与来源，并说明是否做了修改
+- 非商业：不得将本作品用于主要目的为商业利益或金钱报酬的用途
+- 不得增加额外限制：不得对本作品施加法律条款或技术措施，限制他人行使许可权利
+
+商业使用需另行获得作者授权。
+
+第三方组件（Ollama、DeepSeek 模型、系统字体等）遵循其各自许可，
+不包含在本项目的 CC BY-NC 4.0 授权范围内。

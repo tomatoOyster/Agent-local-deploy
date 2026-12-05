@@ -9,6 +9,8 @@
 
 # DeepSeek 本地一键部署 · C++/Win32 版
 
+![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)
+
 > 编译好的程序请到本仓库的 **Releases** 页面下载（V1.0.0 测试版）。
 
 一个用 **C++ 和纯 Win32 API** 写的本地大模型部署工具：自动准备 Ollama 运行环境、下载并注册 DeepSeek-R1 模型、提供本地对话窗口。推理和对话全部在本机完成，不上传聊天内容。
@@ -106,6 +108,8 @@ cpp/
 ├─ DeepSeek本地部署.exe    发布版程序（与 config.json 同级运行）
 ├─ config.json             模型 / 思考过程等配置
 ├─ README.md               本文件
+├─ LICENSE                 CC BY-NC 4.0 法律条款
+├─ NOTICE                  版权与署名说明
 ├─ build.ps1               一键编译（MinGW-w64 g++）
 ├─ build.bat               调用 build.ps1 的批处理
 ├─ CMakeLists.txt          CMake 工程（可选）
@@ -817,6 +821,7 @@ powershell -File test\test_tps.ps1
 ## 变更记录
 
 ### 2026-12-05
+- 添加 CC BY-NC 4.0 许可（LICENSE / NOTICE）
 - 新增 LaTeX 数学公式显示：`$...$` / `$$...$$` / `\(...\)` / `\[...\]` 转 Unicode 符号（希腊字母、运算符、上下标、根式/分式线性写法）
 - 新增对话 Markdown 渲染：标题、粗体/斜体、行内代码、代码块、列表、引用、表格、链接
 - 新增对话输出速度显示（token/s）：生成中实时估算，结束后按 `eval_count` / `eval_duration` 精确计算
@@ -849,4 +854,14 @@ powershell -File test\test_tps.ps1
 
 ## 许可
 
-本工程未附带开源许可证，默认仅限个人/内部使用。若需对外分发，请补充 LICENSE 并自行确认 Ollama、DeepSeek 模型及字体等组件的许可条款。
+本项目采用 **Creative Commons Attribution-NonCommercial 4.0 International**（CC BY-NC 4.0）许可。
+
+- **允许**：以非商业目的复制、分发、修改、演绎本作品
+- **要求**：注明作者 **aywq / HFSDR.CN** 与来源，说明是否修改；不得增加额外法律或技术限制
+- **禁止**：将本作品用于主要目的为商业利益或金钱报酬的用途
+- **完整条款**：[LICENSE](LICENSE)（法律条款）、[NOTICE](NOTICE)（署名说明）
+- 许可主页：https://creativecommons.org/licenses/by-nc/4.0/
+
+商业使用需另行获得作者授权。
+
+> 说明：CC BY-NC 4.0 是作品/内容许可，不是 OSI 认可的开源软件许可，也不包含专利授权；软件分发场景如需更标准的软件许可，可考虑改为 MIT/Apache-2.0 等。Ollama、DeepSeek 模型、系统字体等第三方组件遵循其各自许可，不在本项目 CC BY-NC 4.0 的授权范围内。

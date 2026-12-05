@@ -1890,7 +1890,7 @@ void App::LayoutChatPage(int w, int h) {
 }
 
 void App::LayoutChatFull(int w, int h) {
-    int margin = S(50);
+    int margin = S(5);
     int sideW = S(270);
     SetWindowPos(sidebar_, nullptr, margin, 0, sideW, h, SWP_NOZORDER);
     SetWindowPos(main_, nullptr, margin + sideW, 0, w - margin - sideW, h, SWP_NOZORDER);

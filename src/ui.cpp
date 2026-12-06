@@ -2668,7 +2668,7 @@ void App::OnSidebarMouseMove(int x, int y) {
     hoverSessIndex_ = sess;
     sidebarHoverT_ = 0.0f;
     SetTimer(hwnd_, kSidebarHoverTimer, 15, nullptr);
-    InvalidateRect(sidebar_, nullptr, TRUE);
+    InvalidateRect(sidebar_, nullptr, FALSE);
 }
 
 void App::OnSidebarClick(int x, int y) {
@@ -2886,7 +2886,14 @@ LRESULT CALLBACK App::SidebarProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             HDC dc = BeginPaint(h, &ps);
             RECT rc{};
             GetClientRect(h, &rc);
-            app->PaintSidebar(dc, rc);
+            HDC mem = CreateCompatibleDC(dc);
+            HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+            HGDIOBJ old = SelectObject(mem, bmp);
+            app->PaintSidebar(mem, rc);
+            BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+            DeleteObject(bmp);
+            DeleteDC(mem);
             EndPaint(h, &ps);
             return 0;
         }
@@ -2912,7 +2919,7 @@ LRESULT CALLBACK App::SidebarProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             app->hoverWsIndex_ = -1;
             app->hoverSessIndex_ = -1;
             SetTimer(app->hwnd_, kSidebarHoverTimer, 15, nullptr);
-            InvalidateRect(h, nullptr, TRUE);
+            InvalidateRect(h, nullptr, FALSE);
             return 0;
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(w);
@@ -4544,7 +4551,7 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     sidebarHoverT_ = target;
                     KillTimer(hwnd_, kSidebarHoverTimer);
                 }
-                InvalidateRect(sidebar_, nullptr, TRUE);
+                InvalidateRect(sidebar_, nullptr, FALSE);
                 return 0;
             }
             if (w == kHoverPollTimer) {

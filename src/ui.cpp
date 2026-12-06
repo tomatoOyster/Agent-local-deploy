@@ -1075,7 +1075,6 @@ private:
 
     // 新版全屏对话界面
     HWND chatPage_ = nullptr, sidebar_ = nullptr, main_ = nullptr;
-    HWND placeholder_ = nullptr;
     HWND chatView_ = nullptr;
     std::vector<ChatViewItem> chatItems_;
     int chatScroll_ = 0;
@@ -1456,9 +1455,6 @@ void App::BuildChatUi() {
                              WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | WS_TABSTOP, 0,
                              0, 0, 0, main_, nullptr, hInst_, nullptr);
     SendMessageW(input_, WM_SETFONT, (WPARAM)f10_, TRUE);
-    placeholder_ = MakeLabel(main_, L"描述你想要构建的内容", f10_, kMuted, kCard);
-    EnableWindow(placeholder_, FALSE);
-    ShowWindow(placeholder_, SW_SHOW);
     SendMessageW(input_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
                  MAKELPARAM(S(14), S(14)));
     SetWindowSubclass(input_, InputSubclass, 1, (DWORD_PTR)this);
@@ -1925,9 +1921,6 @@ void App::LayoutChatFull(int w, int h) {
 
     SetWindowPos(input_, nullptr, ix + S(20), iy + S(12), inputW - S(40), S(40),
                  SWP_NOZORDER);
-    SetWindowPos(placeholder_, HWND_TOP, ix + S(34), iy + S(20), inputW - S(68), S(22),
-                 SWP_NOACTIVATE);
-    ShowWindow(placeholder_, GetWindowTextLengthW(input_) == 0 ? SW_SHOW : SW_HIDE);
     SetWindowPos(chatView_, nullptr, ix, S(56), inputW,
                  std::max(S(120), iy - S(70)), SWP_NOZORDER);
     LayoutChatItems();
@@ -3455,7 +3448,7 @@ void App::OnSend() {
 
     inputPlaceholder_ = true;
     SetWindowTextW(input_, L"");
-    ShowWindow(placeholder_, SW_SHOW);
+    InvalidateRect(input_, nullptr, TRUE);
     SendMessageW(input_, EM_SETSEL, 0, 0);
     InvalidateRect(input_, nullptr, TRUE);
     ChatUser(text);
@@ -3941,6 +3934,26 @@ void App::OnClose() {
 LRESULT CALLBACK App::InputSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
                                     DWORD_PTR ref) {
     App* self = reinterpret_cast<App*>(ref);
+    if (m == WM_PAINT) {
+        LRESULT r = DefSubclassProc(h, m, w, l);
+        if (self->inputPlaceholder_ && GetWindowTextLengthW(h) == 0) {
+            HDC dc = GetDC(h);
+            if (dc) {
+                RECT rc{};
+                GetClientRect(h, &rc);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, kMuted);
+                HGDIOBJ old = SelectObject(dc, self->f10_);
+                RECT tr{rc.left + self->S(14), rc.top + self->S(8), rc.right - self->S(14),
+                        rc.bottom};
+                DrawTextW(dc, L"描述你想要构建的内容", -1, &tr,
+                          DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+                SelectObject(dc, old);
+                ReleaseDC(h, dc);
+            }
+        }
+        return r;
+    }
     if (m == WM_MOUSEWHEEL) {
         POINT pt{};
         GetCursorPos(&pt);
@@ -4137,7 +4150,6 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 if (code == EN_CHANGE || code == EN_KILLFOCUS) {
                     bool empty = (GetWindowTextLengthW(input_) == 0);
                     inputPlaceholder_ = empty;
-                    ShowWindow(placeholder_, empty ? SW_SHOW : SW_HIDE);
                     InvalidateRect(input_, nullptr, TRUE);
                     InvalidateRect(main_, nullptr, TRUE);
                 }

@@ -1021,6 +1021,7 @@ private:
     void LoadSession(const std::wstring& id);
     void RenderHistorySession(const HistorySession& s);
     void RenderMarkdown(const std::wstring& text);
+    void RenderCodeLine(const std::wstring& line, const std::wstring& lang, bool& blockComment);
     void RenderMathBlock(const std::wstring& tex);
     void RenderInline(const std::wstring& text, const CharFmt& base, const ParaFmt& pf,
                       bool hasPara);
@@ -3613,6 +3614,167 @@ void App::RenderMathBlock(const std::wstring& tex) {
     ApplyRich(chat_, s + L"\n", cf, true, ParaFmt{18, 18, 8, 8});
 }
 
+void App::RenderCodeLine(const std::wstring& line, const std::wstring& lang, bool& blockComment) {
+    const COLORREF codeBg = RGB(0xf2, 0xf3, 0xf4);
+    const COLORREF kw = RGB(0x00, 0x33, 0xb3);
+    const COLORREF str = RGB(0x06, 0x7d, 0x17);
+    const COLORREF com = RGB(0x8a, 0x91, 0x9c);
+    const COLORREF num = RGB(0x17, 0x50, 0xeb);
+    const COLORREF pre = RGB(0x9e, 0x50, 0x00);
+
+    bool cpp = (lang == L"cpp" || lang == L"c++" || lang == L"cxx" || lang == L"cc" ||
+                lang == L"h" || lang == L"hpp");
+    bool py = (lang == L"python" || lang == L"py");
+    bool generic = !cpp && !py;
+
+    CharFmt base;
+    base.color = kBody;
+    base.face = L"Consolas";
+    base.pt = 9;
+    base.back = codeBg;
+    base.hasBack = true;
+    ParaFmt pf{10, 10, 0, 0};
+    bool first = true;
+
+    auto emit = [&](const std::wstring& token, COLORREF color, bool bold = false) {
+        if (token.empty()) return;
+        CharFmt cf = base;
+        cf.color = color;
+        cf.bold = bold;
+        ApplyRich(chat_, token, cf, first, pf);
+        first = false;
+    };
+
+    static const wchar_t* cppKw[] = {
+        L"alignas", L"alignof", L"auto", L"bool", L"break", L"case", L"catch", L"char",
+        L"class", L"const", L"constexpr", L"continue", L"default", L"delete", L"do", L"double",
+        L"else", L"enum", L"explicit", L"export", L"extern", L"false", L"float", L"for",
+        L"friend", L"if", L"inline", L"int", L"long", L"mutable", L"namespace", L"new",
+        L"noexcept", L"nullptr", L"operator", L"override", L"private", L"protected", L"public",
+        L"return", L"short", L"signed", L"sizeof", L"static", L"struct", L"switch", L"template",
+        L"throw", L"true", L"try", L"typedef", L"typename", L"union", L"unsigned", L"using",
+        L"virtual", L"void", L"volatile", L"while", L"std"};
+    static const wchar_t* pyKw[] = {
+        L"False", L"None", L"True", L"and", L"as", L"assert", L"async", L"await", L"break",
+        L"class", L"continue", L"def", L"del", L"elif", L"else", L"except", L"finally", L"for",
+        L"from", L"global", L"if", L"import", L"in", L"is", L"lambda", L"nonlocal", L"not",
+        L"or", L"pass", L"raise", L"return", L"try", L"while", L"with", L"yield"};
+
+    auto isKw = [&](const std::wstring& s) {
+        if (cpp) {
+            for (const wchar_t* k : cppKw)
+                if (s == k) return true;
+        } else if (py) {
+            for (const wchar_t* k : pyKw)
+                if (s == k) return true;
+        }
+        return false;
+    };
+
+    size_t i = 0;
+    size_t firstNonSpace = line.find_first_not_of(L" \t");
+    if (cpp && firstNonSpace != std::wstring::npos && line[firstNonSpace] == L'#') {
+        if (firstNonSpace > 0) emit(line.substr(0, firstNonSpace), kBody);
+        emit(line.substr(firstNonSpace), pre);
+        i = line.size();
+    }
+
+    while (i < line.size()) {
+        if (blockComment) {
+            size_t end = line.find(L"*/", i);
+            if (end == std::wstring::npos) {
+                emit(line.substr(i), com);
+                i = line.size();
+            } else {
+                emit(line.substr(i, end + 2 - i), com);
+                i = end + 2;
+                blockComment = false;
+            }
+            continue;
+        }
+
+        wchar_t c = line[i];
+        if (c == L' ' || c == L'\t') {
+            size_t j = i;
+            while (j < line.size() && (line[j] == L' ' || line[j] == L'\t')) ++j;
+            emit(line.substr(i, j - i), kBody);
+            i = j;
+            continue;
+        }
+        if (cpp && c == L'/' && i + 1 < line.size() && line[i + 1] == L'/') {
+            emit(line.substr(i), com);
+            break;
+        }
+        if (cpp && c == L'/' && i + 1 < line.size() && line[i + 1] == L'*') {
+            blockComment = true;
+            i += 2;
+            continue;
+        }
+        if (py && c == L'#') {
+            emit(line.substr(i), com);
+            break;
+        }
+        if (py && line.compare(i, 3, L"\"\"\"") == 0) {
+            size_t end = line.find(L"\"\"\"", i + 3);
+            size_t j = end == std::wstring::npos ? line.size() : end + 3;
+            emit(line.substr(i, j - i), str);
+            i = j;
+            continue;
+        }
+        if (py && line.compare(i, 3, L"'''") == 0) {
+            size_t end = line.find(L"'''", i + 3);
+            size_t j = end == std::wstring::npos ? line.size() : end + 3;
+            emit(line.substr(i, j - i), str);
+            i = j;
+            continue;
+        }
+        if (c == L'"' || c == L'\'') {
+            size_t j = i + 1;
+            while (j < line.size()) {
+                if (line[j] == L'\\') {
+                    j += 2;
+                    continue;
+                }
+                if (line[j] == c) {
+                    ++j;
+                    break;
+                }
+                ++j;
+            }
+            emit(line.substr(i, j - i), str);
+            i = j;
+            continue;
+        }
+        if (iswdigit(c)) {
+            size_t j = i;
+            while (j < line.size() &&
+                   (iswalnum(line[j]) || line[j] == L'.' || line[j] == L'_' ||
+                    line[j] == L'x' || line[j] == L'X'))
+                ++j;
+            emit(line.substr(i, j - i), num);
+            i = j;
+            continue;
+        }
+        if (iswalpha(c) || c == L'_') {
+            size_t j = i;
+            while (j < line.size() && (iswalnum(line[j]) || line[j] == L'_')) ++j;
+            std::wstring ident = line.substr(i, j - i);
+            bool keyword = isKw(ident);
+            emit(ident, keyword ? kw : (generic ? kBody : RGB(0x1f, 0x23, 0x28)),
+                 keyword);
+            i = j;
+            continue;
+        }
+        emit(std::wstring(1, c), kBody);
+        ++i;
+    }
+
+    if (first)
+        ApplyRich(chat_, L"\n", base, true, pf);
+    else
+        ApplyRich(chat_, L"\n", base, false, pf);
+}
+
 void App::RenderMarkdown(const std::wstring& raw) {
     std::wstring text;
     text.reserve(raw.size());
@@ -3675,23 +3837,58 @@ void App::RenderMarkdown(const std::wstring& raw) {
     base.pt = 10;
 
     bool inCode = false;
+    std::wstring codeLang;
+    bool cppBlockComment = false;
     for (size_t li = 0; li < lines.size(); ++li) {
         const std::wstring& line = lines[li];
         std::wstring t = Trim(line);
 
         if (t.rfind(L"```", 0) == 0) {
-            inCode = !inCode;
-            if (!inCode) ApplyRich(chat_, L"\n", base, false, ParaFmt{});
+            bool opening = !inCode;
+            inCode = opening;
+            if (opening) {
+                codeLang = Trim(t.substr(3));
+                std::transform(codeLang.begin(), codeLang.end(), codeLang.begin(),
+                               [](wchar_t c) { return (wchar_t)::towlower(c); });
+                if (codeLang == L"c++" || codeLang == L"cxx" || codeLang == L"cc" ||
+                    codeLang == L"hpp" || codeLang == L"h")
+                    codeLang = L"cpp";
+                if (codeLang == L"py") codeLang = L"python";
+                if (codeLang.empty()) {
+                    for (size_t k = li + 1; k < lines.size(); ++k) {
+                        std::wstring x = Trim(lines[k]);
+                        if (x.rfind(L"```", 0) == 0) break;
+                        if (x.find(L"#include") != std::wstring::npos ||
+                            x.find(L"std::") != std::wstring::npos ||
+                            x.find(L"int main") != std::wstring::npos ||
+                            x.find(L"nullptr") != std::wstring::npos) {
+                            codeLang = L"cpp";
+                            break;
+                        }
+                        if (x.rfind(L"def ", 0) == 0 || x.rfind(L"class ", 0) == 0 ||
+                            x.rfind(L"import ", 0) == 0 || x.rfind(L"from ", 0) == 0 ||
+                            x.find(L"print(") != std::wstring::npos) {
+                            codeLang = L"python";
+                            break;
+                        }
+                    }
+                }
+                cppBlockComment = false;
+            } else {
+                CharFmt end;
+                end.color = kBody;
+                end.back = RGB(0xf2, 0xf3, 0xf4);
+                end.hasBack = true;
+                end.face = L"Consolas";
+                end.pt = 9;
+                ApplyRich(chat_, L"\n", end, false, ParaFmt{});
+                codeLang.clear();
+                cppBlockComment = false;
+            }
             continue;
         }
         if (inCode) {
-            CharFmt cf;
-            cf.color = kBody;
-            cf.face = L"Consolas";
-            cf.pt = 9;
-            cf.back = RGB(0xed, 0xf1, 0xf7);
-            cf.hasBack = true;
-            ApplyRich(chat_, line + L"\n", cf, true, ParaFmt{10, 10, 0, 0});
+            RenderCodeLine(line, codeLang, cppBlockComment);
             continue;
         }
         if (t.empty()) {

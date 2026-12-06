@@ -990,7 +990,7 @@ private:
     void HideCopyTip();
     void CopyToClipboard(const std::wstring& text);
     std::wstring ClockText(int64_t ts) const;
-    int MeasureRichHeight(HWND rich, int width);
+    int MeasureRichHeight(HWND rich, int width, bool code = false);
     void CreateAiRich(ChatViewItem& item);
     void ClearChatItems();
     static LRESULT CALLBACK ChatViewProc(HWND h, UINT m, WPARAM w, LPARAM l);
@@ -2211,6 +2211,7 @@ HWND App::CreateMessageRich(COLORREF bg) {
     if (!h) return nullptr;
     rich_[h] = true;
     SendMessageW(h, WM_SETFONT, (WPARAM)f10_, TRUE);
+    SendMessageW(h, EM_SETEVENTMASK, 0, (LPARAM)ENM_REQUESTRESIZE);
     SendMessageW(h, EM_SETBKGNDCOLOR, 0, (LPARAM)bg);
     SendMessageW(h, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(10), S(10)));
     InitRich(h, 10, kFontFace, kBody);
@@ -2240,8 +2241,9 @@ void App::BuildAiSegments(ChatViewItem& item, const std::wstring& content,
         ChatViewItem::Segment seg;
         seg.rich = rich;
         seg.code = code;
-        seg.height = MeasureRichHeight(rich, width);
+        seg.height = MeasureRichHeight(rich, width, code);
         item.segments.push_back(seg);
+        SendMessageW(rich, EM_REQUESTRESIZE, 0, 0);
     };
 
     if (showThinking_ && !think.empty()) {
@@ -2378,13 +2380,14 @@ void App::BuildAiSegments(ChatViewItem& item, const std::wstring& content,
     LayoutChatItems();
 }
 
-int App::MeasureRichHeight(HWND rich, int width) {
+int App::MeasureRichHeight(HWND rich, int width, bool code) {
     if (!rich) return S(30);
     (void)width;
     int lines = (int)SendMessageW(rich, EM_GETLINECOUNT, 0, 0);
     if (lines < 1) lines = 1;
-    int lineH = LineHeight(f10_) + S(4);
-    return std::max<int>(S(30), lines * lineH + S(28));
+    if (code && lines > 1) --lines;
+    int lineH = code ? (LineHeight(fMono_) + S(2)) : (LineHeight(f10_) + S(4));
+    return std::max<int>(S(30), lines * lineH + (code ? S(14) : S(20)));
 }
 
 void App::LayoutChatItems() {
@@ -2424,7 +2427,8 @@ void App::LayoutChatItems() {
             if (!item.segments.empty()) {
                 int total = 0;
                 for (auto& seg : item.segments) {
-                    if (seg.height <= 0) seg.height = MeasureRichHeight(seg.rich, rw);
+                    if (seg.height <= 0)
+                        seg.height = MeasureRichHeight(seg.rich, rw, seg.code);
                     total += seg.height;
                 }
                 item.y = y;
@@ -3003,6 +3007,25 @@ LRESULT CALLBACK App::ChatViewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (!app) return DefWindowProcW(h, m, w, l);
     switch (m) {
+        case WM_NOTIFY: {
+            auto* nh = reinterpret_cast<NMHDR*>(l);
+            if (nh && nh->code == EN_REQUESTRESIZE && nh->hwndFrom) {
+                auto* rq = reinterpret_cast<REQRESIZE*>(l);
+                int contentH = rq->rc.bottom + app->S(2);
+                if (contentH > app->S(20)) {
+                    for (auto& item : app->chatItems_) {
+                        for (auto& seg : item.segments) {
+                            if (seg.rich == nh->hwndFrom) {
+                                if (std::abs(seg.height - contentH) > app->S(1))
+                                    seg.height = contentH;
+                                return 0;
+                            }
+                        }
+                    }
+                }
+            }
+            return 0;
+        }
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {

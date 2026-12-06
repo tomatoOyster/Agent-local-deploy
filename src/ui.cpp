@@ -4373,7 +4373,7 @@ LRESULT CALLBACK App::InputSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(dc, kMuted);
                 HGDIOBJ old = SelectObject(dc, self->f10_);
-                RECT tr{rc.left + self->S(14), rc.top + self->S(11), rc.right - self->S(14),
+                RECT tr{rc.left + self->S(14), rc.top + self->S(8), rc.right - self->S(14),
                         rc.bottom};
                 DrawTextW(dc, L"描述你想要构建的内容", -1, &tr,
                           DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);

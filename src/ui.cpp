@@ -878,12 +878,18 @@ LRESULT CALLBACK PromptProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 struct ChatViewItem {
+    struct Segment {
+        HWND rich = nullptr;
+        bool code = false;
+        int height = 0;
+    };
     bool user = false;
     std::wstring text;
     std::wstring model;
     std::wstring thinking;
     int64_t ts = 0;
     HWND rich = nullptr;
+    std::vector<Segment> segments;
     int y = 0;
     int height = 0;
     RECT bubble{};
@@ -1021,7 +1027,11 @@ private:
     void LoadSession(const std::wstring& id);
     void RenderHistorySession(const HistorySession& s);
     void RenderMarkdown(const std::wstring& text);
-    void RenderCodeLine(const std::wstring& line, const std::wstring& lang, bool& blockComment);
+    void RenderCodeLine(HWND target, const std::wstring& line, const std::wstring& lang,
+                        bool& blockComment, bool fullLine);
+    void BuildAiSegments(ChatViewItem& item, const std::wstring& content,
+                         const std::wstring& think, bool aborted);
+    HWND CreateMessageRich(COLORREF bg);
     void RenderMathBlock(const std::wstring& tex);
     void RenderInline(const std::wstring& text, const CharFmt& base, const ParaFmt& pf,
                       bool hasPara);
@@ -2160,6 +2170,9 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
 void App::ClearChatItems() {
     for (auto& item : chatItems_) {
         if (item.rich) DestroyWindow(item.rich);
+        for (auto& seg : item.segments) {
+            if (seg.rich) DestroyWindow(seg.rich);
+        }
     }
     chatItems_.clear();
     chat_ = nullptr;
@@ -2187,6 +2200,181 @@ void App::CreateAiRich(ChatViewItem& item) {
             ShowWindow(item.rich, SW_SHOW);
         }
     }
+}
+
+HWND App::CreateMessageRich(COLORREF bg) {
+    if (!EnsureRichLoaded()) return nullptr;
+    HWND h = CreateWindowExW(0, richClass_.c_str(), L"",
+                             WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_NOHIDESEL,
+                             0, 0, 0, 0, chatView_, nullptr, hInst_, nullptr);
+    if (!h) return nullptr;
+    rich_[h] = true;
+    SendMessageW(h, WM_SETFONT, (WPARAM)f10_, TRUE);
+    SendMessageW(h, EM_SETBKGNDCOLOR, 0, (LPARAM)bg);
+    SendMessageW(h, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(10), S(10)));
+    InitRich(h, 10, kFontFace, kBody);
+    SetWindowSubclass(h, ChatRichSubclass, 2, (DWORD_PTR)this);
+    ShowWindow(h, SW_SHOW);
+    return h;
+}
+
+void App::BuildAiSegments(ChatViewItem& item, const std::wstring& content,
+                          const std::wstring& think, bool aborted) {
+    if (item.rich) {
+        DestroyWindow(item.rich);
+        item.rich = nullptr;
+    }
+    for (auto& seg : item.segments) {
+        if (seg.rich) DestroyWindow(seg.rich);
+    }
+    item.segments.clear();
+
+    RECT cv{};
+    GetClientRect(chatView_, &cv);
+    int width = std::max<int>(S(100), cv.right - S(8));
+    auto addSegment = [&](HWND rich, bool code) {
+        if (!rich) return;
+        SetWindowPos(rich, nullptr, 0, 0, width, S(10),
+                     SWP_NOZORDER | SWP_NOREDRAW | SWP_NOACTIVATE);
+        ChatViewItem::Segment seg;
+        seg.rich = rich;
+        seg.code = code;
+        seg.height = MeasureRichHeight(rich, width);
+        item.segments.push_back(seg);
+    };
+
+    if (showThinking_ && !think.empty()) {
+        HWND h = CreateMessageRich(kCard);
+        if (h) {
+            chat_ = h;
+            CharFmt tf;
+            tf.color = kThink;
+            tf.pt = 9;
+            std::wstring tn;
+            for (wchar_t c : think)
+                if (c != L'\r') tn += c;
+            size_t p = 0;
+            while (p <= tn.size()) {
+                size_t nl = tn.find(L'\n', p);
+                std::wstring line =
+                    (nl == std::wstring::npos) ? tn.substr(p) : tn.substr(p, nl - p);
+                ApplyRich(h, line + L"\n", tf, true, ParaFmt{6, 6, 0, 3});
+                if (nl == std::wstring::npos) break;
+                p = nl + 1;
+            }
+            addSegment(h, false);
+        }
+    }
+
+    std::wstring text;
+    text.reserve(content.size());
+    for (wchar_t c : content)
+        if (c != L'\r') text += c;
+    std::vector<std::wstring> lines;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t nl = text.find(L'\n', pos);
+        if (nl == std::wstring::npos) {
+            lines.push_back(text.substr(pos));
+            break;
+        }
+        lines.push_back(text.substr(pos, nl - pos));
+        pos = nl + 1;
+    }
+
+    std::wstring textBuf;
+    std::vector<std::wstring> codeLines;
+    bool inCode = false;
+    std::wstring codeLang;
+    auto flushText = [&]() {
+        if (Trim(textBuf).empty()) {
+            textBuf.clear();
+            return;
+        }
+        HWND h = CreateMessageRich(kCard);
+        if (h) {
+            chat_ = h;
+            RenderMarkdown(textBuf);
+            addSegment(h, false);
+        }
+        textBuf.clear();
+    };
+    auto flushCode = [&]() {
+        if (codeLines.empty()) {
+            codeLines.clear();
+            return;
+        }
+        HWND h = CreateMessageRich(RGB(0xf2, 0xf3, 0xf4));
+        if (h) {
+            chat_ = h;
+            bool blockComment = false;
+            for (const auto& line : codeLines)
+                RenderCodeLine(h, line, codeLang, blockComment, false);
+            addSegment(h, true);
+        }
+        codeLines.clear();
+    };
+
+    for (size_t li = 0; li < lines.size(); ++li) {
+        const std::wstring& line = lines[li];
+        std::wstring t = Trim(line);
+        if (t.rfind(L"```", 0) == 0) {
+            bool opening = !inCode;
+            inCode = opening;
+            if (opening) {
+                flushText();
+                codeLang = Trim(t.substr(3));
+                std::transform(codeLang.begin(), codeLang.end(), codeLang.begin(),
+                               [](wchar_t c) { return (wchar_t)::towlower(c); });
+                if (codeLang == L"c++" || codeLang == L"cxx" || codeLang == L"cc" ||
+                    codeLang == L"hpp" || codeLang == L"h")
+                    codeLang = L"cpp";
+                if (codeLang == L"py") codeLang = L"python";
+                if (codeLang.empty()) {
+                    for (size_t k = li + 1; k < lines.size(); ++k) {
+                        std::wstring x = Trim(lines[k]);
+                        if (x.rfind(L"```", 0) == 0) break;
+                        if (x.find(L"#include") != std::wstring::npos ||
+                            x.find(L"std::") != std::wstring::npos ||
+                            x.find(L"int main") != std::wstring::npos) {
+                            codeLang = L"cpp";
+                            break;
+                        }
+                        if (x.rfind(L"def ", 0) == 0 || x.rfind(L"class ", 0) == 0 ||
+                            x.rfind(L"import ", 0) == 0 ||
+                            x.find(L"print(") != std::wstring::npos) {
+                            codeLang = L"python";
+                            break;
+                        }
+                    }
+                }
+                codeLines.clear();
+            } else {
+                flushCode();
+                codeLang.clear();
+            }
+            continue;
+        }
+        if (inCode)
+            codeLines.push_back(line);
+        else
+            textBuf += line + L"\n";
+    }
+    flushText();
+    flushCode();
+    if (aborted) {
+        HWND h = CreateMessageRich(kCard);
+        if (h) {
+            chat_ = h;
+            CharFmt af;
+            af.color = kMuted;
+            af.pt = 9;
+            ApplyRich(h, L"（已停止）\n", af, true, ParaFmt{});
+            addSegment(h, false);
+        }
+    }
+    chat_ = nullptr;
+    LayoutChatItems();
 }
 
 int App::MeasureRichHeight(HWND rich, int width) {
@@ -2232,15 +2420,26 @@ void App::LayoutChatItems() {
         } else {
             int labelH = item.model.empty() ? 0 : S(20);
             int rw = cw - S(8);
-            int rh = S(30);
-            if (item.rich) {
-                SetWindowPos(item.rich, nullptr, 0, 0, rw, S(10),
-                             SWP_NOZORDER | SWP_NOREDRAW | SWP_NOACTIVATE);
-                rh = MeasureRichHeight(item.rich, rw);
+            if (!item.segments.empty()) {
+                int total = 0;
+                for (auto& seg : item.segments) {
+                    if (seg.height <= 0) seg.height = MeasureRichHeight(seg.rich, rw);
+                    total += seg.height;
+                }
+                item.y = y;
+                item.height = labelH + total + S(12);
+                y += item.height;
+            } else {
+                int rh = S(30);
+                if (item.rich) {
+                    SetWindowPos(item.rich, nullptr, 0, 0, rw, S(10),
+                                 SWP_NOZORDER | SWP_NOREDRAW | SWP_NOACTIVATE);
+                    rh = MeasureRichHeight(item.rich, rw);
+                }
+                item.y = y;
+                item.height = labelH + rh + S(12);
+                y += item.height;
             }
-            item.y = y;
-            item.height = labelH + rh + S(12);
-            y += item.height;
         }
     }
     chatContentH_ = y + S(8);
@@ -2249,9 +2448,16 @@ void App::LayoutChatItems() {
     if (chatScroll_ < 0) chatScroll_ = 0;
 
     for (auto& item : chatItems_) {
-        if (item.rich) {
-            int labelH = item.model.empty() ? 0 : S(20);
-            int rw = cw - S(8);
+        int labelH = item.model.empty() ? 0 : S(20);
+        int rw = cw - S(8);
+        if (!item.segments.empty()) {
+            int yy = item.y + labelH - chatScroll_;
+            for (auto& seg : item.segments) {
+                SetWindowPos(seg.rich, nullptr, S(4), yy, rw, seg.height,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+                yy += seg.height;
+            }
+        } else if (item.rich) {
             int rh = item.height - labelH - S(12);
             SetWindowPos(item.rich, nullptr, S(4), item.y + labelH - chatScroll_, rw, rh,
                          SWP_NOZORDER | SWP_NOACTIVATE);
@@ -3304,35 +3510,7 @@ void App::RenderHistorySession(const HistorySession& s) {
             item.ts = m.ts;
             item.thinking = m.thinking;
             chatItems_.push_back(std::move(item));
-            CreateAiRich(chatItems_.back());
-            chat_ = chatItems_.back().rich;
-            if (chat_ && showThinking_ && !m.thinking.empty()) {
-                CharFmt tf;
-                tf.color = kThink;
-                tf.pt = 9;
-                std::wstring tn;
-                for (wchar_t c : m.thinking) {
-                    if (c != L'\r') tn += c;
-                }
-                size_t p = 0;
-                while (p <= tn.size()) {
-                    size_t nl = tn.find(L'\n', p);
-                    std::wstring line =
-                        (nl == std::wstring::npos) ? tn.substr(p) : tn.substr(p, nl - p);
-                    ApplyRich(chat_, line + L"\n", tf, true, ParaFmt{6, 6, 0, 3});
-                    if (nl == std::wstring::npos) break;
-                    p = nl + 1;
-                }
-            }
-            if (chat_) {
-                RenderMarkdown(m.content);
-                if (m.aborted) {
-                    CharFmt af;
-                    af.color = kMuted;
-                    af.pt = 9;
-                    ApplyRich(chat_, L"（已停止）\n", af, false, ParaFmt{});
-                }
-            }
+            BuildAiSegments(chatItems_.back(), m.content, m.thinking, m.aborted);
             messages_.emplace_back("assistant", W2U8(m.content));
         }
     }
@@ -3614,7 +3792,8 @@ void App::RenderMathBlock(const std::wstring& tex) {
     ApplyRich(chat_, s + L"\n", cf, true, ParaFmt{18, 18, 8, 8});
 }
 
-void App::RenderCodeLine(const std::wstring& line, const std::wstring& lang, bool& blockComment) {
+void App::RenderCodeLine(HWND target, const std::wstring& line, const std::wstring& lang,
+                         bool& blockComment, bool fullLine) {
     const COLORREF codeBg = RGB(0xf2, 0xf3, 0xf4);
     const COLORREF kw = RGB(0x00, 0x33, 0xb3);
     const COLORREF str = RGB(0x06, 0x7d, 0x17);
@@ -3641,7 +3820,7 @@ void App::RenderCodeLine(const std::wstring& line, const std::wstring& lang, boo
         CharFmt cf = base;
         cf.color = color;
         cf.bold = bold;
-        ApplyRich(chat_, token, cf, first, pf);
+        ApplyRich(target, token, cf, first, pf);
         first = false;
     };
 
@@ -3772,7 +3951,7 @@ void App::RenderCodeLine(const std::wstring& line, const std::wstring& lang, boo
     if (first) {
         // 空行也需要一小段背景，避免代码块中间出现白色断行
         CharFmt empty = base;
-        ApplyRich(chat_, L"\u00A0", empty, true, pf);
+        ApplyRich(target, L"\u00A0", empty, true, pf);
         first = false;
     }
 
@@ -3786,13 +3965,13 @@ void App::RenderCodeLine(const std::wstring& line, const std::wstring& lang, boo
             int spaces = (avail - lineW) / spaceW;
             if (spaces > 0) {
                 CharFmt pad = base;
-                ApplyRich(chat_, std::wstring((size_t)spaces, L'\u00A0'), pad, false, pf);
+                ApplyRich(target, std::wstring((size_t)spaces, L'\u00A0'), pad, false, pf);
                 first = false;
             }
         }
     }
 
-    ApplyRich(chat_, L"\n", base, false, pf);
+    ApplyRich(target, L"\n", base, false, pf);
 }
 
 void App::RenderMarkdown(const std::wstring& raw) {
@@ -3908,7 +4087,7 @@ void App::RenderMarkdown(const std::wstring& raw) {
             continue;
         }
         if (inCode) {
-            RenderCodeLine(line, codeLang, cppBlockComment);
+            RenderCodeLine(chat_, line, codeLang, cppBlockComment, true);
             continue;
         }
         if (t.empty()) {
@@ -4043,32 +4222,35 @@ void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted, double 
     SetWindowTextW(btnSend_, L"发送");
     InvalidateRect(btnSend_, nullptr, TRUE);
 
-    if (chat_) {
-        SetWindowTextW(chat_, L"");
-    }
     chatAnswerStart_ = 0;
 
-    if (!think.empty()) {
-        CharFmt tf;
-        tf.color = kThink;
-        tf.pt = 9;
-        std::wstring tn;
-        for (wchar_t c : think) {
-            if (c != L'\r') tn += c;
+    if (err.empty() && !chatItems_.empty() && !chatItems_.back().user) {
+        BuildAiSegments(chatItems_.back(), reply, think, aborted);
+    } else {
+        if (chat_) SetWindowTextW(chat_, L"");
+        if (!think.empty()) {
+            CharFmt tf;
+            tf.color = kThink;
+            tf.pt = 9;
+            std::wstring tn;
+            for (wchar_t c : think) {
+                if (c != L'\r') tn += c;
+            }
+            size_t p = 0;
+            while (p <= tn.size()) {
+                size_t nl = tn.find(L'\n', p);
+                std::wstring line =
+                    (nl == std::wstring::npos) ? tn.substr(p) : tn.substr(p, nl - p);
+                ApplyRich(chat_, line + L"\n", tf, true, ParaFmt{6, 6, 0, 3});
+                if (nl == std::wstring::npos) break;
+                p = nl + 1;
+            }
         }
-        size_t p = 0;
-        while (p <= tn.size()) {
-            size_t nl = tn.find(L'\n', p);
-            std::wstring line = (nl == std::wstring::npos) ? tn.substr(p) : tn.substr(p, nl - p);
-            ApplyRich(chat_, line + L"\n", tf, true, ParaFmt{6, 6, 0, 3});
-            if (nl == std::wstring::npos) break;
-            p = nl + 1;
-        }
+        if (!reply.empty()) RenderMarkdown(reply);
+        CharFmt base;
+        base.color = kText;
+        ApplyRich(chat_, L"\n", base, false, ParaFmt{});
     }
-    if (!reply.empty()) RenderMarkdown(reply);
-    CharFmt base;
-    base.color = kText;
-    ApplyRich(chat_, L"\n", base, false, ParaFmt{});
     UpdateChatEmpty();
     LayoutChatItems();
     ScrollChatToBottom();

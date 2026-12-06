@@ -1133,7 +1133,7 @@ private:
     float sidebarHoverT_ = 0.0f;
     bool sidebarTracking_ = false;
 
-    HFONT f16b_ = nullptr, f11b_ = nullptr, f10_ = nullptr, f10b_ = nullptr, f9_ = nullptr,
+    HFONT f16b_ = nullptr, f18b_ = nullptr, f11b_ = nullptr, f10_ = nullptr, f10b_ = nullptr, f9_ = nullptr,
           f9b_ = nullptr, fMono_ = nullptr;
     std::map<HWND, COLORREF> labelColors_;
     std::map<HWND, HBRUSH> labelBrushes_;
@@ -1317,6 +1317,7 @@ void App::BuildUi() {
     RegisterClassExW(&pc);
 
     f16b_ = MakeFont(16, true, kFontFace);
+    f18b_ = MakeFont(18, true, kFontFace);
     f11b_ = MakeFont(11, true, kFontFace);
     f10_ = MakeFont(10, false, kFontFace);
     f10b_ = MakeFont(10, true, kFontFace);
@@ -2116,7 +2117,7 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
         int ly = std::max<int>(S(80), (inputRect_.top - lh) / 2 - S(20));
         int maxLy = std::max<int>(S(80), inputRect_.top - lh - S(24));
         ly += (maxLy - ly) * 2 / 3;
-        ly = std::max<int>(S(80), ly - S(32));
+        ly = std::max<int>(S(20), ly - S(32) - S(100));
         DrawBitmapFit(dc, logoMain_, (w - lw) / 2, ly, lw, lh);
 
         SYSTEMTIME st{};
@@ -2134,7 +2135,7 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
         else if (hm < 1080)
             greeting = L"下午好";
         int gy = ly + lh + S(10);
-        TextLine(dc, greeting, RECT{S(80), gy, w - S(80), gy + S(34)}, f11b_, kBody,
+        TextLine(dc, greeting, RECT{S(80), gy, w - S(80), gy + S(52)}, f18b_, kBody,
                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 

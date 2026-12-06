@@ -41,7 +41,6 @@ const UINT_PTR kSidebarHoverTimer = 4;
 
 
 const wchar_t* kFontFace = L"Microsoft YaHei UI";
-const wchar_t* kInputHint = L"描述你想要构建的内容，/ 调用指令，@ 文件或对话";
 
 // 配色（与 Python 版一致）
 const COLORREF kBg = RGB(0xf1, 0xf3, 0xf6);
@@ -1076,6 +1075,7 @@ private:
 
     // 新版全屏对话界面
     HWND chatPage_ = nullptr, sidebar_ = nullptr, main_ = nullptr;
+    HWND placeholder_ = nullptr;
     HWND chatView_ = nullptr;
     std::vector<ChatViewItem> chatItems_;
     int chatScroll_ = 0;
@@ -1456,12 +1456,14 @@ void App::BuildChatUi() {
                              WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | WS_TABSTOP, 0,
                              0, 0, 0, main_, nullptr, hInst_, nullptr);
     SendMessageW(input_, WM_SETFONT, (WPARAM)f10_, TRUE);
+    placeholder_ = MakeLabel(main_, L"描述你想要构建的内容", f10_, kMuted, kCard);
+    EnableWindow(placeholder_, FALSE);
+    ShowWindow(placeholder_, SW_SHOW);
     SendMessageW(input_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
                  MAKELPARAM(S(14), S(14)));
     SetWindowSubclass(input_, InputSubclass, 1, (DWORD_PTR)this);
     SendMessageW(input_, 0x1501, TRUE,
-                 (LPARAM)L"描述你想要构建的内容，/ 调用指令，@ 文件或对话");
-    SetWindowTextW(input_, kInputHint);
+                 (LPARAM)L"描述你想要构建的内容");
     inputPlaceholder_ = true;
 
     workspaces_.clear();
@@ -1923,6 +1925,9 @@ void App::LayoutChatFull(int w, int h) {
 
     SetWindowPos(input_, nullptr, ix + S(20), iy + S(12), inputW - S(40), S(40),
                  SWP_NOZORDER);
+    SetWindowPos(placeholder_, HWND_TOP, ix + S(34), iy + S(20), inputW - S(68), S(22),
+                 SWP_NOACTIVATE);
+    ShowWindow(placeholder_, GetWindowTextLengthW(input_) == 0 ? SW_SHOW : SW_HIDE);
     SetWindowPos(chatView_, nullptr, ix, S(56), inputW,
                  std::max(S(120), iy - S(70)), SWP_NOZORDER);
     LayoutChatItems();
@@ -3449,8 +3454,9 @@ void App::OnSend() {
     }
 
     inputPlaceholder_ = true;
-    SetWindowTextW(input_, kInputHint);
-    SendMessageW(input_, EM_SETSEL, 0, -1);
+    SetWindowTextW(input_, L"");
+    ShowWindow(placeholder_, SW_SHOW);
+    SendMessageW(input_, EM_SETSEL, 0, 0);
     InvalidateRect(input_, nullptr, TRUE);
     ChatUser(text);
     ChatRole(model);
@@ -3956,15 +3962,6 @@ LRESULT CALLBACK App::InputSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR
             self->RenameConversation((size_t)self->currentWsIndex_, self->currentSessionId_);
         return 0;
     }
-    if ((m == WM_CHAR || m == WM_KEYDOWN) && self->inputPlaceholder_) {
-        bool typing = (m == WM_CHAR && w >= 0x20 && w != 0x7f) ||
-                      (m == WM_KEYDOWN && w == VK_BACK) || m == WM_PASTE;
-        if (typing) {
-            SetWindowTextW(h, L"");
-            self->inputPlaceholder_ = false;
-            InvalidateRect(h, nullptr, TRUE);
-        }
-    }
     if (m == WM_KEYDOWN && w == VK_RETURN) {
         if (GetKeyState(VK_SHIFT) & 0x8000) {
             SendMessageW(h, EM_REPLACESEL, TRUE, (LPARAM)L"\r\n");
@@ -4137,22 +4134,11 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             HWND from = reinterpret_cast<HWND>(l);
             int code = HIWORD(w);
             if (from == input_) {
-                if (code == EN_SETFOCUS && inputPlaceholder_) {
-                    // 保持灰色占位提示，输入第一个字符时由 InputSubclass 清空
-                } else if (code == EN_KILLFOCUS && GetWindowTextLengthW(input_) == 0) {
-                    SetWindowTextW(input_, kInputHint);
-                    inputPlaceholder_ = true;
-                } else if (code == EN_CHANGE && inputPlaceholder_) {
-                    int len = GetWindowTextLengthW(input_);
-                    std::wstring cur((size_t)len + 1, L'\0');
-                    GetWindowTextW(input_, cur.data(), len + 1);
-                    cur.resize((size_t)len);
-                    if (cur != kInputHint) {
-                        inputPlaceholder_ = false;
-                        InvalidateRect(input_, nullptr, TRUE);
-                    }
-                }
                 if (code == EN_CHANGE || code == EN_KILLFOCUS) {
+                    bool empty = (GetWindowTextLengthW(input_) == 0);
+                    inputPlaceholder_ = empty;
+                    ShowWindow(placeholder_, empty ? SW_SHOW : SW_HIDE);
+                    InvalidateRect(input_, nullptr, TRUE);
                     InvalidateRect(main_, nullptr, TRUE);
                 }
             }

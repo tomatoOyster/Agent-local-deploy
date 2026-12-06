@@ -1104,7 +1104,7 @@ private:
     std::wstring mode_ = L"标准模式";
     std::wstring permission_ = L"完全权限";
     RECT inputRect_{};
-    RECT sbNew_{}, sbAutomation_{}, sbAdd_{}, sbSearch_{}, sbSort_{}, sbDeploy_{};
+    RECT sbNew_{}, sbAutomation_{}, sbAdd_{}, sbSearch_{}, sbSort_{}, sbDeploy_{}, sbLogo_{};
     RECT cmWorkspace_{}, cmMode_{}, cmPerm_{}, cmModel_{}, cmSend_{}, cmHelp_{}, cmPanel_{};
     struct SidebarWsHit {
         RECT rc;
@@ -1998,8 +1998,10 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
 
     if (logoSide_) {
         DrawBitmapFit(dc, logoSide_, S(16), S(18), S(190), S(48));
+        sbLogo_ = RECT{S(8), S(8), S(214), S(76)};
     } else {
         TextLine(dc, L"HFSDR.CN", RECT{S(18), S(18), rc.right - S(16), S(66)}, f16b_, kText);
+        sbLogo_ = RECT{S(8), S(8), rc.right - S(8), S(76)};
     }
 
     int w = rc.right;
@@ -2673,6 +2675,10 @@ void App::OnSidebarMouseMove(int x, int y) {
 
 void App::OnSidebarClick(int x, int y) {
     POINT p{x, y};
+    if (PtInRect(&sbLogo_, p)) {
+        ShellExecuteW(hwnd_, L"open", L"https://hfsdr.cn", nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
     if (PtInRect(&sbNew_, p)) {
         if (!CurrentStore()) AddWorkspace();
         if (!CurrentStore()) return;

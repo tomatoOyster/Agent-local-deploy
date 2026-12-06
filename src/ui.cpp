@@ -1933,6 +1933,12 @@ void App::LayoutChatFull(int w, int h) {
 
     SetWindowPos(input_, nullptr, ix + S(20), iy + S(12), inputW - S(40), S(40),
                  SWP_NOZORDER);
+    {
+        RECT er{};
+        GetClientRect(input_, &er);
+        RECT fmt{S(14), S(3), er.right - S(14), er.bottom - S(2)};
+        SendMessageW(input_, EM_SETRECT, 0, (LPARAM)&fmt);
+    }
     SetWindowPos(chatView_, nullptr, ix, S(56), inputW,
                  std::max(S(120), iy - S(70)), SWP_NOZORDER);
     LayoutChatItems();
@@ -3011,7 +3017,7 @@ LRESULT CALLBACK App::ChatViewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             auto* nh = reinterpret_cast<NMHDR*>(l);
             if (nh && nh->code == EN_REQUESTRESIZE && nh->hwndFrom) {
                 auto* rq = reinterpret_cast<REQRESIZE*>(l);
-                int contentH = rq->rc.bottom + app->S(2);
+                int contentH = rq->rc.bottom + app->S(8);
                 if (contentH > app->S(20)) {
                     for (auto& item : app->chatItems_) {
                         for (auto& seg : item.segments) {
@@ -4367,7 +4373,7 @@ LRESULT CALLBACK App::InputSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(dc, kMuted);
                 HGDIOBJ old = SelectObject(dc, self->f10_);
-                RECT tr{rc.left + self->S(14), rc.top + self->S(8), rc.right - self->S(14),
+                RECT tr{rc.left + self->S(14), rc.top + self->S(11), rc.right - self->S(14),
                         rc.bottom};
                 DrawTextW(dc, L"描述你想要构建的内容", -1, &tr,
                           DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);

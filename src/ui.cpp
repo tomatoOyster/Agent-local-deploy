@@ -3769,10 +3769,30 @@ void App::RenderCodeLine(const std::wstring& line, const std::wstring& lang, boo
         ++i;
     }
 
-    if (first)
-        ApplyRich(chat_, L"\n", base, true, pf);
-    else
-        ApplyRich(chat_, L"\n", base, false, pf);
+    if (first) {
+        // 空行也需要一小段背景，避免代码块中间出现白色断行
+        CharFmt empty = base;
+        ApplyRich(chat_, L"\u00A0", empty, true, pf);
+        first = false;
+    }
+
+    if (chatView_) {
+        RECT cv{};
+        GetClientRect(chatView_, &cv);
+        int avail = cv.right - S(28);
+        if (avail > S(40)) {
+            int lineW = TextWidth(fMono_, line);
+            int spaceW = std::max(1, TextWidth(fMono_, L"\u00A0"));
+            int spaces = (avail - lineW) / spaceW;
+            if (spaces > 0) {
+                CharFmt pad = base;
+                ApplyRich(chat_, std::wstring((size_t)spaces, L'\u00A0'), pad, false, pf);
+                first = false;
+            }
+        }
+    }
+
+    ApplyRich(chat_, L"\n", base, false, pf);
 }
 
 void App::RenderMarkdown(const std::wstring& raw) {

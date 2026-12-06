@@ -37,6 +37,7 @@ const UINT kProgressMarquee = WM_APP + 21;
 const UINT_PTR kSidebarTimer = 1;
 const UINT_PTR kHoverTimer = 2;
 const UINT_PTR kHoverPollTimer = 3;
+const UINT_PTR kSidebarHoverTimer = 4;
 
 
 const wchar_t* kFontFace = L"Microsoft YaHei UI";
@@ -905,6 +906,9 @@ public:
         if (logoSide_) DeleteObject(logoSide_);
         if (logoMain_) DeleteObject(logoMain_);
         if (copyIcon_) DeleteObject(copyIcon_);
+        if (folderBlue_) DeleteObject(folderBlue_);
+        if (folderGray_) DeleteObject(folderGray_);
+        if (folderTriangle_) DeleteObject(folderTriangle_);
         if (copyTip_) DestroyWindow(copyTip_);
     }
 
@@ -1002,6 +1006,7 @@ private:
     void PaintSidebar(HDC dc, const RECT& rc);
     void PaintChatMain(HDC dc, const RECT& rc);
     void OnSidebarClick(int x, int y);
+    void OnSidebarMouseMove(int x, int y);
     void OnChatMainClick(int x, int y);
     void ShowWorkspaceMenu(HWND owner, RECT anchor);
     void ShowModeMenu(HWND owner, RECT anchor);
@@ -1106,10 +1111,17 @@ private:
     HBITMAP logoSide_ = nullptr;
     HBITMAP logoMain_ = nullptr;
     HBITMAP copyIcon_ = nullptr;
+    HBITMAP folderBlue_ = nullptr;
+    HBITMAP folderGray_ = nullptr;
+    HBITMAP folderTriangle_ = nullptr;
     HWND copyTip_ = nullptr;
     int hoverCopyIndex_ = -1;
     float hoverCopyT_ = 0.0f;
     bool chatMouseTracking_ = false;
+    int hoverWsIndex_ = -1;
+    int hoverSessIndex_ = -1;
+    float sidebarHoverT_ = 0.0f;
+    bool sidebarTracking_ = false;
 
     HFONT f16b_ = nullptr, f11b_ = nullptr, f10_ = nullptr, f10b_ = nullptr, f9_ = nullptr,
           f9b_ = nullptr, fMono_ = nullptr;
@@ -1456,6 +1468,12 @@ void App::BuildChatUi() {
     logoSide_ = LoadLogo(S(190), S(48));
     logoMain_ = LoadLogo(S(420), S(107));
     copyIcon_ = (HBITMAP)LoadImageW(hInst_, L"COPYICON", IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+    folderBlue_ = (HBITMAP)LoadImageW(hInst_, L"FOLDER_BLUE", IMAGE_BITMAP, 0, 0,
+                                     LR_DEFAULTCOLOR);
+    folderGray_ = (HBITMAP)LoadImageW(hInst_, L"FOLDER_GRAY", IMAGE_BITMAP, 0, 0,
+                                     LR_DEFAULTCOLOR);
+    folderTriangle_ = (HBITMAP)LoadImageW(hInst_, L"FOLDER_TRI", IMAGE_BITMAP, 0, 0,
+                                         LR_DEFAULTCOLOR);
 
     WNDCLASSEXW tipClass{};
     tipClass.cbSize = sizeof(tipClass);
@@ -1997,15 +2015,32 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
     for (size_t wi = 0; wi < workspaces_.size(); ++wi) {
         Workspace& ws = workspaces_[wi];
         bool selected = ((int)wi == currentWsIndex_);
+        bool hoverWs = ((int)wi == hoverWsIndex_);
         RECT wr{S(10), y, w - S(10), y + S(28)};
-        if (selected) FillRound(dc, wr, S(7), RGB(0xed, 0xf0, 0xf5));
-        FolderIcon(dc, S(24), y + S(8), ws.missing ? kWarn : (selected ? kBody : kMuted));
+        if (selected)
+            FillRound(dc, wr, S(7), RGB(0xed, 0xf0, 0xf5));
+        else if (hoverWs && sidebarHoverT_ > 0.01f) {
+            int t = (int)(sidebarHoverT_ * 255.0f);
+            FillRound(dc, wr, S(7),
+                      RGB(255 - (255 - 0xf2) * t / 255, 255 - (255 - 0xf3) * t / 255,
+                          255 - (255 - 0xf4) * t / 255));
+        }
+
+        int iconX = S(20);
+        if (hoverWs && folderTriangle_) {
+            DrawBitmapTransparent(dc, folderTriangle_, iconX + S(6), y + S(10), S(12), S(9));
+        } else if (folderBlue_ && folderGray_) {
+            DrawBitmapTransparent(dc, selected ? folderBlue_ : folderGray_, iconX, y + S(3),
+                                  S(24), S(22));
+        } else {
+            FolderIcon(dc, iconX, y + S(8), ws.missing ? kWarn : (selected ? kBody : kMuted));
+        }
         TextLine(dc, ws.missing ? ws.name + L"（目录不存在）" : ws.name,
-                 RECT{S(44), y, w - S(20), y + S(28)}, f10_,
+                 RECT{S(52), y, w - S(20), y + S(28)}, f10_,
                  ws.missing ? kWarn : (selected ? kText : kBody),
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         sbWs_.push_back(SidebarWsHit{wr, ws.name, wi});
-        y += S(29);
+        y += S(31);
 
         if (ws.missing) {
             y += S(6);
@@ -2013,7 +2048,17 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
         }
         auto ordered = ws.store.Ordered();
         for (HistorySession* s : ordered) {
-            RECT rr{S(30), y, w - S(16), y + S(25)};
+            size_t sessIndex = sbSess_.size();
+            bool hoverSess = ((int)sessIndex == hoverSessIndex_);
+            RECT rr{S(26), y, w - S(12), y + S(25)};
+            if (s->id == currentSessionId_) {
+                FillRound(dc, rr, S(7), RGB(0xed, 0xf0, 0xf5));
+            } else if (hoverSess && sidebarHoverT_ > 0.01f) {
+                int t = (int)(sidebarHoverT_ * 255.0f);
+                FillRound(dc, rr, S(7),
+                          RGB(255 - (255 - 0xf2) * t / 255, 255 - (255 - 0xf3) * t / 255,
+                              255 - (255 - 0xf4) * t / 255));
+            }
             std::wstring title = s->title;
             if (title.size() > 14) title = title.substr(0, 14) + L"…";
             TextLine(dc, title, RECT{S(48), y, w - S(72), y + S(25)}, f9_,
@@ -2022,7 +2067,7 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
             TextLine(dc, RelTime(s->updated), RECT{w - S(68), y, w - S(16), y + S(25)}, f9_,
                      kMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             sbSess_.push_back(SidebarSessHit{rr, s->id, wi});
-            y += S(25);
+            y += S(29);
         }
         y += S(8);
     }
@@ -2385,6 +2430,31 @@ void App::HideCopyTip() {
     if (copyTip_) ShowWindow(copyTip_, SW_HIDE);
 }
 
+void App::OnSidebarMouseMove(int x, int y) {
+    POINT p{x, y};
+    int ws = -1, sess = -1;
+    for (const auto& hit : sbWs_) {
+        if (PtInRect(&hit.rc, p)) {
+            ws = (int)hit.index;
+            break;
+        }
+    }
+    if (ws < 0) {
+        for (size_t i = 0; i < sbSess_.size(); ++i) {
+            if (PtInRect(&sbSess_[i].rc, p)) {
+                sess = (int)i;
+                break;
+            }
+        }
+    }
+    if (ws == hoverWsIndex_ && sess == hoverSessIndex_) return;
+    hoverWsIndex_ = ws;
+    hoverSessIndex_ = sess;
+    sidebarHoverT_ = 0.0f;
+    SetTimer(hwnd_, kSidebarHoverTimer, 15, nullptr);
+    InvalidateRect(sidebar_, nullptr, TRUE);
+}
+
 void App::OnSidebarClick(int x, int y) {
     POINT p{x, y};
     if (PtInRect(&sbNew_, p)) {
@@ -2612,6 +2682,22 @@ LRESULT CALLBACK App::SidebarProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             app->OnSidebarRightClick(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             return 0;
         }
+        case WM_MOUSEMOVE: {
+            if (!app->sidebarTracking_) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
+                TrackMouseEvent(&tme);
+                app->sidebarTracking_ = true;
+            }
+            app->OnSidebarMouseMove(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            app->sidebarTracking_ = false;
+            app->hoverWsIndex_ = -1;
+            app->hoverSessIndex_ = -1;
+            SetTimer(app->hwnd_, kSidebarHoverTimer, 15, nullptr);
+            InvalidateRect(h, nullptr, TRUE);
+            return 0;
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(w);
             app->sidebarScroll_ -= (delta / 120) * app->S(42);
@@ -4012,6 +4098,16 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_TIMER:
+            if (w == kSidebarHoverTimer) {
+                float target = (hoverWsIndex_ >= 0 || hoverSessIndex_ >= 0) ? 1.0f : 0.0f;
+                sidebarHoverT_ += (target - sidebarHoverT_) * 0.28f;
+                if (fabs(sidebarHoverT_ - target) < 0.01f) {
+                    sidebarHoverT_ = target;
+                    KillTimer(hwnd_, kSidebarHoverTimer);
+                }
+                InvalidateRect(sidebar_, nullptr, TRUE);
+                return 0;
+            }
             if (w == kHoverPollTimer) {
                 CheckCopyHover();
                 return 0;

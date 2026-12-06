@@ -1339,8 +1339,9 @@ void App::BuildUi() {
 
     // ---------------- 标签页
     hTab_ = CreateWindowExW(0, WC_TABCONTROLW, nullptr,
-                            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TCS_TABS |
-                                TCS_OWNERDRAWFIXED | TCS_FIXEDWIDTH | TCS_FOCUSNEVER,
+                            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN |
+                                TCS_TABS | TCS_OWNERDRAWFIXED | TCS_FIXEDWIDTH |
+                                TCS_FOCUSNEVER,
                             0, 0, 0, 0, hwnd_, (HMENU)(INT_PTR)ID_TAB, hInst_, nullptr);
     SendMessageW(hTab_, WM_SETFONT, (WPARAM)f10_, TRUE);
     TCITEMW item{};

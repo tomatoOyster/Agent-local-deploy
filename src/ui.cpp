@@ -38,6 +38,7 @@ const UINT_PTR kSidebarTimer = 1;
 const UINT_PTR kHoverTimer = 2;
 const UINT_PTR kHoverPollTimer = 3;
 const UINT_PTR kSidebarHoverTimer = 4;
+const UINT_PTR kSidebarCollapseTimer = 5;
 
 
 const wchar_t* kFontFace = L"Microsoft YaHei UI";
@@ -915,6 +916,7 @@ public:
         if (folderBlue_) DeleteObject(folderBlue_);
         if (folderGray_) DeleteObject(folderGray_);
         if (folderTriangle_) DeleteObject(folderTriangle_);
+        if (folderTriangleRight_) DeleteObject(folderTriangleRight_);
         if (copyTip_) DestroyWindow(copyTip_);
     }
 
@@ -1013,6 +1015,7 @@ private:
     void PaintChatMain(HDC dc, const RECT& rc);
     void OnSidebarClick(int x, int y);
     void OnSidebarMouseMove(int x, int y);
+    void EnsureWsAnim();
     void OnChatMainClick(int x, int y);
     void ShowWorkspaceMenu(HWND owner, RECT anchor);
     void ShowModeMenu(HWND owner, RECT anchor);
@@ -1126,6 +1129,7 @@ private:
     HBITMAP folderBlue_ = nullptr;
     HBITMAP folderGray_ = nullptr;
     HBITMAP folderTriangle_ = nullptr;
+    HBITMAP folderTriangleRight_ = nullptr;
     HWND copyTip_ = nullptr;
     int hoverCopyIndex_ = -1;
     float hoverCopyT_ = 0.0f;
@@ -1134,6 +1138,8 @@ private:
     int hoverSessIndex_ = -1;
     float sidebarHoverT_ = 0.0f;
     bool sidebarTracking_ = false;
+    std::vector<bool> wsCollapsed_;
+    std::vector<float> wsAnim_;
 
     HFONT f16b_ = nullptr, f18b_ = nullptr, f11b_ = nullptr, f10_ = nullptr, f10b_ = nullptr, f9_ = nullptr,
           f9b_ = nullptr, fMono_ = nullptr;
@@ -1489,6 +1495,8 @@ void App::BuildChatUi() {
                                      LR_DEFAULTCOLOR);
     folderTriangle_ = (HBITMAP)LoadImageW(hInst_, L"FOLDER_TRI", IMAGE_BITMAP, 0, 0,
                                          LR_DEFAULTCOLOR);
+    folderTriangleRight_ = (HBITMAP)LoadImageW(hInst_, L"FOLDER_RIGHT", IMAGE_BITMAP, 0, 0,
+                                              LR_DEFAULTCOLOR);
 
     WNDCLASSEXW tipClass{};
     tipClass.cbSize = sizeof(tipClass);
@@ -2000,6 +2008,12 @@ std::wstring App::RelTime(int64_t ts) const {
     return buf;
 }
 
+void App::EnsureWsAnim() {
+    size_t n = workspaces_.size();
+    if (wsCollapsed_.size() != n) wsCollapsed_.resize(n, false);
+    if (wsAnim_.size() != n) wsAnim_.resize(n, 1.0f);
+}
+
 void App::PaintSidebar(HDC dc, const RECT& rc) {
     Fill(dc, rc, kSidebarBg);
     Fill(dc, RECT{rc.right - 1, 0, rc.right, rc.bottom}, RGB(0xe8, 0xea, 0xee));
@@ -2035,6 +2049,7 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
     TextLine(dc, L"＋", ad, f10_, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     sbAdd_ = ad;
 
+    EnsureWsAnim();
     sbWs_.clear();
     sbSess_.clear();
     int y = S(210) - sidebarScroll_;
@@ -2042,6 +2057,8 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
         Workspace& ws = workspaces_[wi];
         bool selected = ((int)wi == currentWsIndex_);
         bool hoverWs = ((int)wi == hoverWsIndex_);
+        bool collapsed = wsCollapsed_[wi];
+        float anim = wsAnim_[wi];
         RECT wr{S(10), y, w - S(10), y + S(28)};
         if (selected)
             FillRound(dc, wr, S(7), RGB(0xed, 0xf0, 0xf5));
@@ -2053,7 +2070,9 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
         }
 
         int iconX = S(20);
-        if (hoverWs && folderTriangle_) {
+        if (collapsed && folderTriangleRight_) {
+            DrawBitmapTransparent(dc, folderTriangleRight_, iconX + S(7), y + S(8), S(9), S(12));
+        } else if (hoverWs && folderTriangle_) {
             DrawBitmapTransparent(dc, folderTriangle_, iconX + S(6), y + S(10), S(12), S(9));
         } else if (folderBlue_ && folderGray_) {
             DrawBitmapTransparent(dc, selected ? folderBlue_ : folderGray_, iconX, y + S(4),
@@ -2073,27 +2092,41 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
             continue;
         }
         auto ordered = ws.store.Ordered();
-        for (HistorySession* s : ordered) {
+        int stride = S(29);
+        int sessionsH = (int)ordered.size() * stride;
+        int shownH = (int)(sessionsH * anim);
+        if (anim > 0.001f && !ordered.empty()) {
+            int drawY = y - (int)((1.0f - anim) * sessionsH);
+            int saved = SaveDC(dc);
+            IntersectClipRect(dc, 0, y, w, y + shownH);
             size_t sessIndex = sbSess_.size();
-            bool hoverSess = ((int)sessIndex == hoverSessIndex_);
-            RECT rr{S(26), y, w - S(12), y + S(25)};
-            if (s->id == currentSessionId_) {
-                FillRound(dc, rr, S(7), RGB(0xed, 0xf0, 0xf5));
-            } else if (hoverSess && sidebarHoverT_ > 0.01f) {
-                int t = (int)(sidebarHoverT_ * 255.0f);
-                FillRound(dc, rr, S(7),
-                          RGB(255 - (255 - 0xf2) * t / 255, 255 - (255 - 0xf3) * t / 255,
-                              255 - (255 - 0xf4) * t / 255));
+            for (HistorySession* s : ordered) {
+                bool hoverSess = ((int)sessIndex == hoverSessIndex_);
+                RECT rr{S(26), drawY, w - S(12), drawY + S(25)};
+                if (s->id == currentSessionId_) {
+                    FillRound(dc, rr, S(7), RGB(0xed, 0xf0, 0xf5));
+                } else if (hoverSess && sidebarHoverT_ > 0.01f) {
+                    int t = (int)(sidebarHoverT_ * 255.0f);
+                    FillRound(dc, rr, S(7),
+                              RGB(255 - (255 - 0xf2) * t / 255,
+                                  255 - (255 - 0xf3) * t / 255,
+                                  255 - (255 - 0xf4) * t / 255));
+                }
+                std::wstring title = s->title;
+                if (title.size() > 14) title = title.substr(0, 14) + L"…";
+                TextLine(dc, title, RECT{S(48), drawY, w - S(72), drawY + S(25)}, f9_,
+                         s->id == currentSessionId_ ? kAccent : kMuted,
+                         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                TextLine(dc, RelTime(s->updated),
+                         RECT{w - S(68), drawY, w - S(16), drawY + S(25)}, f9_, kMuted,
+                         DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                if (anim > 0.9f)
+                    sbSess_.push_back(SidebarSessHit{rr, s->id, wi});
+                ++sessIndex;
+                drawY += stride;
             }
-            std::wstring title = s->title;
-            if (title.size() > 14) title = title.substr(0, 14) + L"…";
-            TextLine(dc, title, RECT{S(48), y, w - S(72), y + S(25)}, f9_,
-                     s->id == currentSessionId_ ? kAccent : kMuted,
-                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            TextLine(dc, RelTime(s->updated), RECT{w - S(68), y, w - S(16), y + S(25)}, f9_,
-                     kMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            sbSess_.push_back(SidebarSessHit{rr, s->id, wi});
-            y += S(29);
+            RestoreDC(dc, saved);
+            y += shownH;
         }
         y += S(8);
     }
@@ -2700,6 +2733,7 @@ void App::OnSidebarMouseMove(int x, int y) {
 }
 
 void App::OnSidebarClick(int x, int y) {
+    EnsureWsAnim();
     POINT p{x, y};
     if (PtInRect(&sbLogo_, p)) {
         ShellExecuteW(hwnd_, L"open", L"https://hfsdr.cn", nullptr, nullptr, SW_SHOWNORMAL);
@@ -2721,12 +2755,23 @@ void App::OnSidebarClick(int x, int y) {
     }
     for (const auto& ws : sbWs_) {
         if (PtInRect(&ws.rc, p)) {
-            bool changed = ((int)ws.index != currentWsIndex_);
-            currentWsIndex_ = (int)ws.index;
-            currentWorkspacePath_ = workspaces_[ws.index].path.wstring();
+            int idx = (int)ws.index;
+            if (idx == currentWsIndex_) {
+                wsCollapsed_[idx] = !wsCollapsed_[idx];
+                SetTimer(hwnd_, kSidebarCollapseTimer, 15, nullptr);
+                InvalidateRect(sidebar_, nullptr, FALSE);
+                return;
+            }
+            bool changed = (idx != currentWsIndex_);
+            currentWsIndex_ = idx;
+            currentWorkspacePath_ = workspaces_[idx].path.wstring();
+            if (wsCollapsed_[idx]) {
+                wsCollapsed_[idx] = false;
+                SetTimer(hwnd_, kSidebarCollapseTimer, 15, nullptr);
+            }
             SaveCfg();
             if (changed) NewChat();
-            InvalidateRect(sidebar_, nullptr, TRUE);
+            InvalidateRect(sidebar_, nullptr, FALSE);
             InvalidateRect(main_, nullptr, TRUE);
             return;
         }
@@ -4582,6 +4627,21 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_TIMER:
+            if (w == kSidebarCollapseTimer) {
+                EnsureWsAnim();
+                bool active = false;
+                for (size_t i = 0; i < wsAnim_.size(); ++i) {
+                    float target = wsCollapsed_[i] ? 0.0f : 1.0f;
+                    wsAnim_[i] += (target - wsAnim_[i]) * 0.32f;
+                    if (fabs(wsAnim_[i] - target) < 0.01f)
+                        wsAnim_[i] = target;
+                    else
+                        active = true;
+                }
+                InvalidateRect(sidebar_, nullptr, FALSE);
+                if (!active) KillTimer(hwnd_, kSidebarCollapseTimer);
+                return 0;
+            }
             if (w == kSidebarHoverTimer) {
                 float target = (hoverWsIndex_ >= 0 || hoverSessIndex_ >= 0) ? 1.0f : 0.0f;
                 sidebarHoverT_ += (target - sidebarHoverT_) * 0.28f;

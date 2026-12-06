@@ -1455,7 +1455,8 @@ void App::BuildChatUi() {
     chatPage_ = MakePanel(hwnd_, kChatBg, false);
     sidebar_ = CreateWindowExW(0, kSidebarClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                                0, 0, 0, 0, chatPage_, nullptr, hInst_, this);
-    main_ = CreateWindowExW(0, kChatMainClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+    main_ = CreateWindowExW(0, kChatMainClass, L"",
+                            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
                             0, 0, 0, 0, chatPage_, nullptr, hInst_, this);
 
     chatView_ = CreateWindowExW(0, kChatViewClass, L"",

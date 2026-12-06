@@ -1381,7 +1381,7 @@ void App::BuildUi() {
     EnableWindow(btnStop_, FALSE);
     btnOpenModels_ = MakeButton(pageDeploy_, L"打开模型目录", false, ID_BTN_OPEN_MODELS, kBg);
     btnOpenLog_ = MakeButton(pageDeploy_, L"查看日志", false, ID_BTN_OPEN_LOG, kBg);
-    btnDeployRefresh_ = MakeButton(pageDeploy_, L"刷新", false, ID_BTN_DEPLOY_REFRESH, kBg);
+    btnDeployRefresh_ = MakeButton(pageDeploy_, L"刷新界面UI", false, ID_BTN_DEPLOY_REFRESH, kBg);
     chkOfficial_ = MakeCheckbox(pageDeploy_, L"模型走官方源", ID_CHK_OFFICIAL, kBg);
 
     prog_ = CreateWindowExW(0, kProgressClass, L"", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0,
@@ -2056,8 +2056,8 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
         if (hoverWs && folderTriangle_) {
             DrawBitmapTransparent(dc, folderTriangle_, iconX + S(6), y + S(10), S(12), S(9));
         } else if (folderBlue_ && folderGray_) {
-            DrawBitmapTransparent(dc, selected ? folderBlue_ : folderGray_, iconX, y + S(3),
-                                  S(24), S(22));
+            DrawBitmapTransparent(dc, selected ? folderBlue_ : folderGray_, iconX, y + S(4),
+                                  S(23), S(21));
         } else {
             FolderIcon(dc, iconX, y + S(8), ws.missing ? kWarn : (selected ? kBody : kMuted));
         }

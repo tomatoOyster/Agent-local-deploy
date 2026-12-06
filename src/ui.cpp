@@ -2118,6 +2118,24 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
         ly += (maxLy - ly) * 2 / 3;
         ly = std::max<int>(S(80), ly - S(32));
         DrawBitmapFit(dc, logoMain_, (w - lw) / 2, ly, lw, lh);
+
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        int hm = st.wHour * 60 + st.wMinute;
+        const wchar_t* greeting = L"晚上好";
+        if (hm >= 180 && hm <= 270)
+            greeting = L"时间不早了";
+        else if (hm < 540)
+            greeting = L"早上好";
+        else if (hm < 690)
+            greeting = L"上午好";
+        else if (hm < 810)
+            greeting = L"中午好";
+        else if (hm < 1080)
+            greeting = L"下午好";
+        int gy = ly + lh + S(10);
+        TextLine(dc, greeting, RECT{S(80), gy, w - S(80), gy + S(34)}, f11b_, kBody,
+                 DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
     RECT ir = inputRect_;

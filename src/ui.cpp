@@ -72,6 +72,7 @@ enum ControlId {
     ID_BTN_STOP,
     ID_BTN_OPEN_MODELS,
     ID_BTN_OPEN_LOG,
+    ID_BTN_DEPLOY_REFRESH,
     ID_CMB_MODEL,
     ID_CHK_OFFICIAL,
     ID_CMB_CHAT_MODEL,
@@ -1063,7 +1064,8 @@ private:
     HWND valRam_ = nullptr, valGpu_ = nullptr, valOllama_ = nullptr;
     HWND modelCard_ = nullptr, modelTitle_ = nullptr, modelNote_ = nullptr;
     HWND cmbModel_ = nullptr, lblModelDesc_ = nullptr;
-    HWND btnDeploy_ = nullptr, btnStop_ = nullptr, btnOpenModels_ = nullptr, btnOpenLog_ = nullptr;
+    HWND btnDeploy_ = nullptr, btnStop_ = nullptr, btnOpenModels_ = nullptr, btnOpenLog_ = nullptr,
+         btnDeployRefresh_ = nullptr;
     HWND chkOfficial_ = nullptr;
     HWND prog_ = nullptr, lblProgress_ = nullptr;
     HWND logCard_ = nullptr, logTitle_ = nullptr, logNote_ = nullptr, logHost_ = nullptr,
@@ -1378,6 +1380,7 @@ void App::BuildUi() {
     EnableWindow(btnStop_, FALSE);
     btnOpenModels_ = MakeButton(pageDeploy_, L"打开模型目录", false, ID_BTN_OPEN_MODELS, kBg);
     btnOpenLog_ = MakeButton(pageDeploy_, L"查看日志", false, ID_BTN_OPEN_LOG, kBg);
+    btnDeployRefresh_ = MakeButton(pageDeploy_, L"刷新", false, ID_BTN_DEPLOY_REFRESH, kBg);
     chkOfficial_ = MakeCheckbox(pageDeploy_, L"模型走官方源", ID_CHK_OFFICIAL, kBg);
 
     prog_ = CreateWindowExW(0, kProgressClass, L"", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0,
@@ -1833,6 +1836,9 @@ void App::LayoutDeployPage(int w, int h) {
     bx += wModels + S(8);
     int wLog = TextWidth(f10_, L"查看日志") + S(36);
     SetWindowPos(btnOpenLog_, nullptr, bx, btnY, wLog, btnH, SWP_NOZORDER);
+    bx += wLog + S(8);
+    int wRefresh = TextWidth(f10_, L"刷新") + S(36);
+    SetWindowPos(btnDeployRefresh_, nullptr, bx, btnY, wRefresh, btnH, SWP_NOZORDER);
     int chkW = TextWidth(f9_, L"模型走官方源") + S(30);
     SetWindowPos(chkOfficial_, nullptr, w - chkW - S(2), btnY + S(3), chkW, S(30),
                  SWP_NOZORDER);
@@ -2123,17 +2129,17 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
         SYSTEMTIME st{};
         GetLocalTime(&st);
         int hm = st.wHour * 60 + st.wMinute;
-        const wchar_t* greeting = L"晚上好";
+        const wchar_t* greeting = L"晚上好，想做些什么";
         if (hm >= 180 && hm <= 270)
-            greeting = L"时间不早了";
+            greeting = L"时间不早了，要休息吗?";
         else if (hm < 540)
-            greeting = L"早上好";
+            greeting = L"早上好，新的一天";
         else if (hm < 690)
-            greeting = L"上午好";
+            greeting = L"上午好，说出你的想法";
         else if (hm < 810)
-            greeting = L"中午好";
+            greeting = L"中午好，想做些什么";
         else if (hm < 1080)
-            greeting = L"下午好";
+            greeting = L"下午好，想做些什么";
         int gy = ly + lh + S(10);
         TextLine(dc, greeting, RECT{S(80), gy, w - S(80), gy + S(52)}, f18b_, kBody,
                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -4460,6 +4466,12 @@ void App::OnCommand(int id, int code) {
             break;
         case ID_BTN_OPEN_LOG:
             if (code == BN_CLICKED) OpenLogFile();
+            break;
+        case ID_BTN_DEPLOY_REFRESH:
+            if (code == BN_CLICKED) {
+                ForceFullRepaint();
+                InvalidateRect(pageDeploy_, nullptr, TRUE);
+            }
             break;
         case ID_BTN_REFRESH:
             if (code == BN_CLICKED) RefreshModels(true);

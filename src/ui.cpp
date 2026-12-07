@@ -39,6 +39,8 @@ const UINT_PTR kHoverTimer = 2;
 const UINT_PTR kHoverPollTimer = 3;
 const UINT_PTR kSidebarHoverTimer = 4;
 const UINT_PTR kSidebarCollapseTimer = 5;
+const UINT_PTR kSearchAnimTimer = 6;
+const UINT_PTR kDragHoldTimer = 7;
 
 
 const wchar_t* kFontFace = L"Microsoft YaHei UI";
@@ -917,6 +919,9 @@ public:
         if (folderGray_) DeleteObject(folderGray_);
         if (folderTriangle_) DeleteObject(folderTriangle_);
         if (folderTriangleRight_) DeleteObject(folderTriangleRight_);
+        if (iconSearch_) DeleteObject(iconSearch_);
+        if (iconView_) DeleteObject(iconView_);
+        if (iconAdd_) DeleteObject(iconAdd_);
         if (copyTip_) DestroyWindow(copyTip_);
     }
 
@@ -1016,6 +1021,19 @@ private:
     void OnSidebarClick(int x, int y);
     void OnSidebarMouseMove(int x, int y);
     void EnsureWsAnim();
+    void OpenSearch();
+    void CloseSearch();
+    void LayoutSearchEdit();
+    void OnSearchChanged();
+    bool SessionMatches(const HistorySession& s) const;
+    std::vector<HistorySession*> OrderedForWorkspace(size_t wi);
+    void BeginSessionDrag(int x, int y);
+    void UpdateSessionDrag(int x, int y);
+    void EndSessionDrag(bool cancel);
+    void UpdateSidebarTip(int icon);
+    void HideSidebarTip();
+    static LRESULT CALLBACK SearchSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
+                                           DWORD_PTR ref);
     void OnChatMainClick(int x, int y);
     void ShowWorkspaceMenu(HWND owner, RECT anchor);
     void ShowModeMenu(HWND owner, RECT anchor);
@@ -1130,16 +1148,37 @@ private:
     HBITMAP folderGray_ = nullptr;
     HBITMAP folderTriangle_ = nullptr;
     HBITMAP folderTriangleRight_ = nullptr;
+    HBITMAP iconSearch_ = nullptr;
+    HBITMAP iconView_ = nullptr;
+    HBITMAP iconAdd_ = nullptr;
     HWND copyTip_ = nullptr;
     int hoverCopyIndex_ = -1;
     float hoverCopyT_ = 0.0f;
     bool chatMouseTracking_ = false;
     int hoverWsIndex_ = -1;
     int hoverSessIndex_ = -1;
+    int hoverSideIcon_ = -1;
     float sidebarHoverT_ = 0.0f;
     bool sidebarTracking_ = false;
     std::vector<bool> wsCollapsed_;
     std::vector<float> wsAnim_;
+    bool searchOpen_ = false;
+    float searchAnim_ = 0.0f;
+    std::wstring searchQuery_;
+    HWND searchEdit_ = nullptr;
+    RECT sbSearchClose_{};
+    RECT sbSearchInput_{};
+    bool viewMenuOpen_ = false;
+    int groupMode_ = 0;  // 0 工作区, 1 工作区树, 2 单列表
+    int sortMode_ = 1;   // 0 手动, 1 最近更新
+    RECT mvWs_{}, mvTree_{}, mvFlat_{}, mvManual_{}, mvRecent_{}, mvRect_{};
+    std::vector<std::vector<std::wstring>> wsManualOrder_;
+    bool dragPending_ = false;
+    bool dragging_ = false;
+    int dragWs_ = -1;
+    std::wstring dragId_;
+    POINT dragStart_{};
+    std::wstring tipText_ = L"复制";
 
     HFONT f16b_ = nullptr, f18b_ = nullptr, f11b_ = nullptr, f10_ = nullptr, f10b_ = nullptr, f9_ = nullptr,
           f9b_ = nullptr, fMono_ = nullptr;
@@ -1464,8 +1503,17 @@ void App::BuildChatUi() {
     RegisterClassExW(&sc);
 
     chatPage_ = MakePanel(hwnd_, kChatBg, false);
-    sidebar_ = CreateWindowExW(0, kSidebarClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-                               0, 0, 0, 0, chatPage_, nullptr, hInst_, this);
+    sidebar_ = CreateWindowExW(0, kSidebarClass, L"",
+                               WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0,
+                               0, 0, chatPage_, nullptr, hInst_, this);
+    searchEdit_ = CreateWindowExW(0, L"EDIT", L"",
+                                  WS_CHILD | ES_AUTOHSCROLL | WS_TABSTOP, 0, 0, 0, 0, sidebar_,
+                                  nullptr, hInst_, nullptr);
+    SendMessageW(searchEdit_, WM_SETFONT, (WPARAM)f10_, TRUE);
+    SendMessageW(searchEdit_, EM_SETCUEBANNER, TRUE, (LPARAM)L"搜索会话名称");
+    SendMessageW(searchEdit_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                 MAKELPARAM(0, 0));
+    SetWindowSubclass(searchEdit_, SearchSubclass, 1, (DWORD_PTR)this);
     main_ = CreateWindowExW(0, kChatMainClass, L"",
                             WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
                             0, 0, 0, 0, chatPage_, nullptr, hInst_, this);
@@ -1497,6 +1545,12 @@ void App::BuildChatUi() {
                                          LR_DEFAULTCOLOR);
     folderTriangleRight_ = (HBITMAP)LoadImageW(hInst_, L"FOLDER_RIGHT", IMAGE_BITMAP, 0, 0,
                                               LR_DEFAULTCOLOR);
+    iconSearch_ = (HBITMAP)LoadImageW(hInst_, L"SIDEBAR_SEARCH", IMAGE_BITMAP, 0, 0,
+                                     LR_DEFAULTCOLOR);
+    iconView_ = (HBITMAP)LoadImageW(hInst_, L"SIDEBAR_VIEW", IMAGE_BITMAP, 0, 0,
+                                   LR_DEFAULTCOLOR);
+    iconAdd_ = (HBITMAP)LoadImageW(hInst_, L"SIDEBAR_ADD", IMAGE_BITMAP, 0, 0,
+                                  LR_DEFAULTCOLOR);
 
     WNDCLASSEXW tipClass{};
     tipClass.cbSize = sizeof(tipClass);
@@ -1937,6 +1991,7 @@ void App::LayoutChatFull(int w, int h) {
     int margin = S(5);
     int sideW = S(270);
     SetWindowPos(sidebar_, nullptr, margin, 0, sideW, h, SWP_NOZORDER);
+    LayoutSearchEdit();
     SetWindowPos(main_, nullptr, margin + sideW, 0, w - margin - sideW, h, SWP_NOZORDER);
 
     int mw = w - margin - sideW;
@@ -2038,16 +2093,49 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
     TextLine(dc, L"自动化任务", RECT{S(42), S(134), w - S(16), S(158)}, f9_, kMuted);
     sbAutomation_ = ar;
 
-    TextLine(dc, L"工作区", RECT{S(18), S(178), w - S(90), S(200)}, f9b_, kMuted);
-    RECT sr{w - S(86), S(176), w - S(58), S(202)};
-    TextLine(dc, L"⌕", sr, f11b_, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    sbSearch_ = sr;
-    RECT so{w - S(54), S(176), w - S(28), S(202)};
-    TextLine(dc, L"⇅", so, f10_, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    sbSort_ = so;
-    RECT ad{w - S(26), S(176), w - S(6), S(202)};
-    TextLine(dc, L"＋", ad, f10_, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    sbAdd_ = ad;
+    int iconTop = S(177), iconH = S(22);
+    int addX = w - S(16) - S(24);
+    sbAdd_ = RECT{addX, iconTop, addX + S(24), iconTop + iconH};
+    int viewX = addX - S(8) - S(22);
+    sbSort_ = RECT{viewX, iconTop, viewX + S(22), iconTop + iconH};
+    int searchX = viewX - S(8) - S(24);
+    sbSearch_ = RECT{searchX, iconTop, searchX + S(24), iconTop + iconH};
+
+    auto drawSideIcon = [&](const RECT& r, HBITMAP bmp, int index, int iw, int ih) {
+        if (!bmp) return;
+        if (hoverSideIcon_ == index && sidebarHoverT_ > 0.01f) {
+            int t = (int)(sidebarHoverT_ * 255.0f);
+            RECT hr = r;
+            InflateRect(&hr, S(2), S(2));
+            FillRound(dc, hr, S(6),
+                      RGB(255 - (255 - 0xf2) * t / 255, 255 - (255 - 0xf3) * t / 255,
+                          255 - (255 - 0xf4) * t / 255));
+        }
+        int dx = r.left + (r.right - r.left - iw) / 2;
+        int dy = r.top + (r.bottom - r.top - ih) / 2;
+        DrawBitmapTransparent(dc, bmp, dx, dy, iw, ih);
+    };
+
+    if (searchOpen_ || searchAnim_ > 0.001f) {
+        RECT pill = sbSearchInput_;
+        if (pill.right <= pill.left) pill = sbSearch_;
+        FillRound(dc, pill, S(16), kCard);
+        StrokeRound(dc, pill, S(16), RGB(0xe3, 0xe6, 0xeb));
+        if (iconSearch_) {
+            DrawBitmapTransparent(dc, iconSearch_, pill.left + S(9),
+                                  pill.top + (pill.bottom - pill.top - S(18)) / 2, S(22),
+                                  S(18));
+        }
+        if (pill.right - pill.left > S(80)) {
+            TextLine(dc, L"×", sbSearchClose_, f11b_, kMuted,
+                     DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+    } else {
+        TextLine(dc, L"工作区", RECT{S(18), S(178), w - S(112), S(200)}, f9b_, kMuted);
+        drawSideIcon(sbSearch_, iconSearch_, 0, S(23), S(22));
+        drawSideIcon(sbSort_, iconView_, 1, S(22), S(18));
+        drawSideIcon(sbAdd_, iconAdd_, 2, S(24), S(22));
+    }
 
     EnsureWsAnim();
     sbWs_.clear();
@@ -2055,10 +2143,20 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
     int y = S(210) - sidebarScroll_;
     for (size_t wi = 0; wi < workspaces_.size(); ++wi) {
         Workspace& ws = workspaces_[wi];
+        std::vector<HistorySession*> ordered;
+        if (!ws.missing) ordered = OrderedForWorkspace(wi);
+        if (searchOpen_ && !searchQuery_.empty()) {
+            ordered.erase(std::remove_if(ordered.begin(), ordered.end(),
+                                         [&](HistorySession* s) { return !SessionMatches(*s); }),
+                          ordered.end());
+            if (ordered.empty()) continue;
+        }
+        bool flat = (groupMode_ == 2);
         bool selected = ((int)wi == currentWsIndex_);
         bool hoverWs = ((int)wi == hoverWsIndex_);
-        bool collapsed = wsCollapsed_[wi];
-        float anim = wsAnim_[wi];
+        bool collapsed = flat ? false : wsCollapsed_[wi];
+        float anim = flat ? 1.0f : wsAnim_[wi];
+        if (!flat) {
         RECT wr{S(10), y, w - S(10), y + S(28)};
         if (selected)
             FillRound(dc, wr, S(7), RGB(0xed, 0xf0, 0xf5));
@@ -2086,12 +2184,12 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         sbWs_.push_back(SidebarWsHit{wr, ws.name, wi});
         y += S(31);
+        }
 
         if (ws.missing) {
             y += S(6);
             continue;
         }
-        auto ordered = ws.store.Ordered();
         int stride = S(29);
         int sessionsH = (int)ordered.size() * stride;
         int shownH = (int)(sessionsH * anim);
@@ -2130,6 +2228,10 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
         }
         y += S(8);
     }
+    if (searchOpen_ && !searchQuery_.empty() && sbSess_.empty()) {
+        TextLine(dc, L"没有找到相关对话", RECT{S(20), S(220), w - S(20), S(250)}, f9_, kMuted,
+                 DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
     sidebarMaxScroll_ = std::max<int>(0, y - (rc.bottom - S(80)));
     if (sidebarScroll_ > sidebarMaxScroll_) sidebarScroll_ = sidebarMaxScroll_;
     if (sidebarScroll_ < 0) sidebarScroll_ = 0;
@@ -2146,6 +2248,39 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
     sbDeploy_ = RECT{S(14), by - S(2), w - S(14), by + S(26)};
     TextLine(dc, L"v1.2.0", RECT{S(22), rc.bottom - S(24), w - S(16), rc.bottom - S(6)}, f9_,
              RGB(0xb0, 0xb5, 0xbd));
+
+    if (viewMenuOpen_) {
+        int mx = S(8), my = S(204), mw = w - S(16);
+        int rowH = S(34), headerH = S(26), pad = S(10);
+        int mh = S(16) + headerH + rowH * 3 + S(10) + headerH + rowH * 2 + S(10);
+        mvRect_ = RECT{mx, my, mx + mw, my + mh};
+        FillRound(dc, mvRect_, S(16), kCard);
+        StrokeRound(dc, mvRect_, S(16), RGB(0xe3, 0xe6, 0xeb));
+        int yy = my + S(8);
+        auto header = [&](const wchar_t* text) {
+            TextLine(dc, text, RECT{mx + pad, yy, mx + mw - pad, yy + headerH}, f9_, kMuted);
+            yy += headerH;
+        };
+        auto option = [&](const wchar_t* text, bool checked, RECT& out) {
+            out = RECT{mx + S(4), yy, mx + mw - S(4), yy + rowH};
+            if (checked) FillRound(dc, out, S(8), RGB(0xf2, 0xf3, 0xf4));
+            TextLine(dc, text, RECT{out.left + S(12), yy, out.right - S(28), yy + rowH}, f10_,
+                     kBody, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            if (checked)
+                TextLine(dc, L"✓", RECT{out.right - S(28), yy, out.right - S(8), yy + rowH},
+                         f10b_, kAccent, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            yy += rowH;
+        };
+        header(L"分组方式");
+        option(L"按工作区", groupMode_ == 0, mvWs_);
+        option(L"按工作区树", groupMode_ == 1, mvTree_);
+        option(L"单列表", groupMode_ == 2, mvFlat_);
+        Fill(dc, RECT{mx + pad, yy + S(2), mx + mw - pad, yy + S(3)}, RGB(0xe8, 0xea, 0xee));
+        yy += S(10);
+        header(L"排序方式");
+        option(L"手动排序", sortMode_ == 0, mvManual_);
+        option(L"最近更新", sortMode_ == 1, mvRecent_);
+    }
 }
 
 void App::PaintChatMain(HDC dc, const RECT& rc) {
@@ -2695,20 +2830,285 @@ void App::UpdateCopyTip(int index) {
     if (!copyTip_ || index < 0 || index >= (int)chatItems_.size()) return;
     RECT ir = chatItems_[index].icon;
     OffsetRect(&ir, 0, -chatScroll_);
+    tipText_ = L"复制";
     int tipW = S(31), tipH = S(20);
     POINT pt{ir.left + (ir.right - ir.left) / 2 - tipW / 2, ir.bottom + S(4)};
     ClientToScreen(chatView_, &pt);
     SetWindowPos(copyTip_, HWND_TOPMOST, pt.x, pt.y, tipW, tipH,
                  SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    HRGN region = CreateRoundRectRgn(0, 0, tipW + 1, tipH + 1, S(6), S(6));
+    SetWindowRgn(copyTip_, region, TRUE);
     InvalidateRect(copyTip_, nullptr, TRUE);
+}
+
+void App::UpdateSidebarTip(int icon) {
+    if (!copyTip_) return;
+    if (icon == 0) {
+        tipText_ = L"搜索 Ctrl + K";
+        int tipW = TextWidth(f9_, tipText_) + S(20), tipH = S(20);
+        RECT r = sbSearch_;
+        POINT pt{r.left + (r.right - r.left) / 2 - tipW / 2, r.bottom + S(4)};
+        ClientToScreen(sidebar_, &pt);
+        SetWindowPos(copyTip_, HWND_TOPMOST, pt.x, pt.y, tipW, tipH,
+                     SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        HRGN region = CreateRoundRectRgn(0, 0, tipW + 1, tipH + 1, S(6), S(6));
+        SetWindowRgn(copyTip_, region, TRUE);
+        InvalidateRect(copyTip_, nullptr, TRUE);
+    } else if (icon == 2) {
+        tipText_ = L"添加工作区 Ctrl + O";
+        int tipW = TextWidth(f9_, tipText_) + S(20), tipH = S(20);
+        RECT r = sbAdd_;
+        POINT pt{r.left + (r.right - r.left) / 2 - tipW / 2, r.bottom + S(4)};
+        ClientToScreen(sidebar_, &pt);
+        SetWindowPos(copyTip_, HWND_TOPMOST, pt.x, pt.y, tipW, tipH,
+                     SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        HRGN region = CreateRoundRectRgn(0, 0, tipW + 1, tipH + 1, S(6), S(6));
+        SetWindowRgn(copyTip_, region, TRUE);
+        InvalidateRect(copyTip_, nullptr, TRUE);
+    } else {
+        ShowWindow(copyTip_, SW_HIDE);
+    }
+}
+
+void App::HideSidebarTip() {
+    if (copyTip_) ShowWindow(copyTip_, SW_HIDE);
 }
 
 void App::HideCopyTip() {
     if (copyTip_) ShowWindow(copyTip_, SW_HIDE);
 }
 
+void App::LayoutSearchEdit() {
+    if (!sidebar_) return;
+    RECT cr{};
+    GetClientRect(sidebar_, &cr);
+    int w = cr.right;
+    int targetX = S(16), targetW = w - S(32);
+    int startX = sbSearch_.left, startW = std::max<int>(S(28), sbSearch_.right - sbSearch_.left);
+    float a = searchAnim_;
+    int x = startX + (int)((targetX - startX) * a);
+    int cw = startW + (int)((targetW - startW) * a);
+    int y = S(173), h = S(30);
+    sbSearchInput_ = RECT{x, y, x + cw, y + h};
+    sbSearchClose_ = RECT{x + cw - S(30), y + S(8), x + cw - S(8), y + h - S(8)};
+    if (searchEdit_) {
+        if (cw > S(90)) {
+            ShowWindow(searchEdit_, SW_SHOW);
+            SetWindowPos(searchEdit_, HWND_TOP, x + S(38), y + S(4), cw - S(70), h - S(8),
+                         SWP_NOACTIVATE);
+        } else {
+            ShowWindow(searchEdit_, SW_HIDE);
+        }
+    }
+}
+
+void App::OpenSearch() {
+    if (searchOpen_) return;
+    searchOpen_ = true;
+    searchAnim_ = 0.0f;
+    searchQuery_.clear();
+    if (searchEdit_) {
+        SetWindowTextW(searchEdit_, L"");
+        ShowWindow(searchEdit_, SW_SHOW);
+        SetFocus(searchEdit_);
+    }
+    LayoutSearchEdit();
+    SetTimer(hwnd_, kSearchAnimTimer, 15, nullptr);
+    InvalidateRect(sidebar_, nullptr, FALSE);
+}
+
+void App::CloseSearch() {
+    if (!searchOpen_) return;
+    searchOpen_ = false;
+    searchQuery_.clear();
+    if (searchEdit_) {
+        SetWindowTextW(searchEdit_, L"");
+        ShowWindow(searchEdit_, SW_HIDE);
+    }
+    HideSidebarTip();
+    SetTimer(hwnd_, kSearchAnimTimer, 15, nullptr);
+    SetFocus(input_);
+    InvalidateRect(sidebar_, nullptr, FALSE);
+}
+
+void App::OnSearchChanged() {
+    if (!searchEdit_) return;
+    int len = GetWindowTextLengthW(searchEdit_);
+    std::wstring q((size_t)len + 1, L'\0');
+    GetWindowTextW(searchEdit_, q.data(), len + 1);
+    q.resize((size_t)len);
+    searchQuery_ = q;
+    InvalidateRect(sidebar_, nullptr, FALSE);
+}
+
+bool App::SessionMatches(const HistorySession& s) const {
+    if (searchQuery_.empty()) return true;
+    std::wstring q = searchQuery_;
+    std::wstring title = s.title;
+    auto lower = [](std::wstring& v) {
+        std::transform(v.begin(), v.end(), v.begin(),
+                       [](wchar_t c) { return (wchar_t)::towlower(c); });
+    };
+    lower(q);
+    lower(title);
+    if (title.find(q) != std::wstring::npos) return true;
+    for (const auto& m : s.messages) {
+        std::wstring text = m.content;
+        lower(text);
+        if (text.find(q) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+LRESULT CALLBACK App::SearchSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
+                                     DWORD_PTR ref) {
+    App* self = reinterpret_cast<App*>(ref);
+    if (m == WM_KEYDOWN) {
+        if (w == VK_ESCAPE) {
+            self->CloseSearch();
+            return 0;
+        }
+        if (GetKeyState(VK_CONTROL) & 0x8000) {
+            if (w == 'O') {
+                self->AddWorkspace();
+                return 0;
+            }
+            if (w == 'K') {
+                self->CloseSearch();
+                return 0;
+            }
+        }
+        if (w == VK_RETURN) return 0;
+    }
+    return DefSubclassProc(h, m, w, l);
+}
+
+std::vector<HistorySession*> App::OrderedForWorkspace(size_t wi) {
+    if (wi >= workspaces_.size()) return {};
+    auto ordered = workspaces_[wi].store.Ordered();
+    if (sortMode_ != 0) return ordered;
+    if (wsManualOrder_.size() != workspaces_.size()) wsManualOrder_.resize(workspaces_.size());
+    auto& ids = wsManualOrder_[wi];
+    if (ids.empty()) {
+        for (auto* s : ordered) ids.push_back(s->id);
+    }
+    ids.erase(std::remove_if(ids.begin(), ids.end(),
+                             [&](const std::wstring& id) {
+                                 return workspaces_[wi].store.Find(id) == nullptr;
+                             }),
+              ids.end());
+    std::vector<HistorySession*> result;
+    for (const auto& id : ids) {
+        if (auto* s = workspaces_[wi].store.Find(id)) {
+            bool dup = false;
+            for (auto* r : result)
+                if (r->id == s->id) {
+                    dup = true;
+                    break;
+                }
+            if (!dup) result.push_back(s);
+        }
+    }
+    for (auto* s : ordered) {
+        bool found = false;
+        for (auto* r : result)
+            if (r->id == s->id) {
+                found = true;
+                break;
+            }
+        if (!found) result.push_back(s);
+    }
+    ids.clear();
+    for (auto* s : result) ids.push_back(s->id);
+    return result;
+}
+
+void App::BeginSessionDrag(int x, int y) {
+    if (sortMode_ != 0) return;
+    POINT p{x, y};
+    for (const auto& hit : sbSess_) {
+        if (PtInRect(&hit.rc, p)) {
+            dragPending_ = true;
+            dragging_ = false;
+            dragWs_ = hit.wsIndex;
+            dragId_ = hit.id;
+            dragStart_ = p;
+            SetTimer(hwnd_, kDragHoldTimer, 260, nullptr);
+            SetCapture(sidebar_);
+            return;
+        }
+    }
+}
+
+void App::UpdateSessionDrag(int x, int y) {
+    if (!dragPending_ && !dragging_) return;
+    if (dragPending_ && !dragging_) {
+        if (abs(x - dragStart_.x) > S(4) || abs(y - dragStart_.y) > S(4)) {
+            dragPending_ = false;
+            KillTimer(hwnd_, kDragHoldTimer);
+            ReleaseCapture();
+        }
+        return;
+    }
+    if (!dragging_ || dragWs_ < 0 || dragWs_ >= (int)workspaces_.size()) return;
+    POINT p{x, y};
+    for (const auto& hit : sbSess_) {
+        if ((int)hit.wsIndex != dragWs_ || !PtInRect(&hit.rc, p)) continue;
+        auto& ids = wsManualOrder_[dragWs_];
+        auto src = std::find(ids.begin(), ids.end(), dragId_);
+        auto dst = std::find(ids.begin(), ids.end(), hit.id);
+        if (src != ids.end() && dst != ids.end() && src != dst) {
+            std::wstring moved = *src;
+            ids.erase(src);
+            dst = std::find(ids.begin(), ids.end(), hit.id);
+            if (dst != ids.end()) ids.insert(dst, moved);
+            InvalidateRect(sidebar_, nullptr, FALSE);
+        }
+        break;
+    }
+}
+
+void App::EndSessionDrag(bool cancel) {
+    if (!dragPending_ && !dragging_) return;
+    KillTimer(hwnd_, kDragHoldTimer);
+    bool wasDragging = dragging_;
+    dragPending_ = false;
+    dragging_ = false;
+    dragWs_ = -1;
+    dragId_.clear();
+    ReleaseCapture();
+    if (wasDragging && !cancel) InvalidateRect(sidebar_, nullptr, FALSE);
+}
+
 void App::OnSidebarMouseMove(int x, int y) {
     POINT p{x, y};
+    if (searchOpen_) {
+        HideSidebarTip();
+        hoverSideIcon_ = -1;
+        return;
+    }
+    int icon = -1;
+    if (PtInRect(&sbSearch_, p)) icon = 0;
+    else if (PtInRect(&sbSort_, p)) icon = 1;
+    else if (PtInRect(&sbAdd_, p)) icon = 2;
+    if (icon >= 0) {
+        if (icon != hoverSideIcon_) {
+            hoverSideIcon_ = icon;
+            hoverWsIndex_ = -1;
+            hoverSessIndex_ = -1;
+            sidebarHoverT_ = 0.0f;
+            SetTimer(hwnd_, kSidebarHoverTimer, 15, nullptr);
+        }
+        UpdateSidebarTip(icon);
+        InvalidateRect(sidebar_, nullptr, FALSE);
+        return;
+    }
+    if (hoverSideIcon_ >= 0) {
+        hoverSideIcon_ = -1;
+        HideSidebarTip();
+        sidebarHoverT_ = 0.0f;
+        SetTimer(hwnd_, kSidebarHoverTimer, 15, nullptr);
+    }
     int ws = -1, sess = -1;
     for (const auto& hit : sbWs_) {
         if (PtInRect(&hit.rc, p)) {
@@ -2727,6 +3127,7 @@ void App::OnSidebarMouseMove(int x, int y) {
     if (ws == hoverWsIndex_ && sess == hoverSessIndex_) return;
     hoverWsIndex_ = ws;
     hoverSessIndex_ = sess;
+    HideSidebarTip();
     sidebarHoverT_ = 0.0f;
     SetTimer(hwnd_, kSidebarHoverTimer, 15, nullptr);
     InvalidateRect(sidebar_, nullptr, FALSE);
@@ -2735,6 +3136,53 @@ void App::OnSidebarMouseMove(int x, int y) {
 void App::OnSidebarClick(int x, int y) {
     EnsureWsAnim();
     POINT p{x, y};
+    if (viewMenuOpen_) {
+        bool changed = false;
+        if (PtInRect(&mvWs_, p)) {
+            groupMode_ = 0;
+            changed = true;
+        } else if (PtInRect(&mvTree_, p)) {
+            groupMode_ = 1;
+            changed = true;
+        } else if (PtInRect(&mvFlat_, p)) {
+            groupMode_ = 2;
+            changed = true;
+        } else if (PtInRect(&mvManual_, p)) {
+            sortMode_ = 0;
+            changed = true;
+        } else if (PtInRect(&mvRecent_, p)) {
+            sortMode_ = 1;
+            changed = true;
+        }
+        if (changed || !PtInRect(&mvRect_, p)) {
+            viewMenuOpen_ = false;
+            sidebarScroll_ = 0;
+            InvalidateRect(sidebar_, nullptr, FALSE);
+        }
+        return;
+    }
+    if (searchOpen_) {
+        if (PtInRect(&sbSearchClose_, p)) {
+            CloseSearch();
+            return;
+        }
+        if (PtInRect(&sbSearchInput_, p)) return;
+        CloseSearch();
+        return;
+    }
+    if (PtInRect(&sbSearch_, p)) {
+        OpenSearch();
+        return;
+    }
+    if (PtInRect(&sbSort_, p)) {
+        viewMenuOpen_ = !viewMenuOpen_;
+        InvalidateRect(sidebar_, nullptr, FALSE);
+        return;
+    }
+    if (PtInRect(&sbAdd_, p)) {
+        AddWorkspace();
+        return;
+    }
     if (PtInRect(&sbLogo_, p)) {
         ShellExecuteW(hwnd_, L"open", L"https://hfsdr.cn", nullptr, nullptr, SW_SHOWNORMAL);
         return;
@@ -2956,6 +3404,25 @@ LRESULT CALLBACK App::SidebarProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (!app) return DefWindowProcW(h, m, w, l);
     switch (m) {
+        case WM_COMMAND:
+            if (reinterpret_cast<HWND>(l) == app->searchEdit_ &&
+                HIWORD(w) == EN_CHANGE) {
+                app->OnSearchChanged();
+                return 0;
+            }
+            break;
+        case WM_KEYDOWN:
+            if (GetKeyState(VK_CONTROL) & 0x8000) {
+                if (w == 'K') {
+                    app->OpenSearch();
+                    return 0;
+                }
+                if (w == 'O') {
+                    app->AddWorkspace();
+                    return 0;
+                }
+            }
+            break;
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {
@@ -2974,7 +3441,16 @@ LRESULT CALLBACK App::SidebarProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             EndPaint(h, &ps);
             return 0;
         }
+        case WM_LBUTTONDOWN:
+            SetFocus(h);
+            app->BeginSessionDrag(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            return 0;
         case WM_LBUTTONUP: {
+            if (app->dragging_) {
+                app->EndSessionDrag(false);
+                return 0;
+            }
+            if (app->dragPending_) app->EndSessionDrag(false);
             app->OnSidebarClick(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             return 0;
         }
@@ -2983,6 +3459,10 @@ LRESULT CALLBACK App::SidebarProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_MOUSEMOVE: {
+            if (app->dragPending_ || app->dragging_) {
+                app->UpdateSessionDrag(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+                return 0;
+            }
             if (!app->sidebarTracking_) {
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
                 TrackMouseEvent(&tme);
@@ -2995,6 +3475,8 @@ LRESULT CALLBACK App::SidebarProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             app->sidebarTracking_ = false;
             app->hoverWsIndex_ = -1;
             app->hoverSessIndex_ = -1;
+            app->hoverSideIcon_ = -1;
+            app->HideSidebarTip();
             SetTimer(app->hwnd_, kSidebarHoverTimer, 15, nullptr);
             InvalidateRect(h, nullptr, FALSE);
             return 0;
@@ -3077,7 +3559,7 @@ LRESULT CALLBACK App::CopyTipProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             RECT rc{};
             GetClientRect(h, &rc);
             FillRound(dc, rc, app->S(6), RGB(0x2c, 0x2c, 0x2e));
-            TextLine(dc, L"复制", rc, app->f9_, RGB(255, 255, 255),
+            TextLine(dc, app->tipText_, rc, app->f9_, RGB(255, 255, 255),
                      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             EndPaint(h, &ps);
             return 0;
@@ -4488,6 +4970,16 @@ LRESULT CALLBACK App::InputSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR
             self->RenameConversation((size_t)self->currentWsIndex_, self->currentSessionId_);
         return 0;
     }
+    if (m == WM_KEYDOWN && GetKeyState(VK_CONTROL) & 0x8000) {
+        if (w == 'K') {
+            self->OpenSearch();
+            return 0;
+        }
+        if (w == 'O') {
+            self->AddWorkspace();
+            return 0;
+        }
+    }
     if (m == WM_KEYDOWN && w == VK_RETURN) {
         if (GetKeyState(VK_SHIFT) & 0x8000) {
             SendMessageW(h, EM_REPLACESEL, TRUE, (LPARAM)L"\r\n");
@@ -4626,7 +5118,42 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             return 0;
         }
+        case WM_KEYDOWN:
+            if (GetKeyState(VK_CONTROL) & 0x8000) {
+                if (w == 'K') {
+                    if (!chatMode_) SelectTab(1);
+                    OpenSearch();
+                    return 0;
+                }
+                if (w == 'O') {
+                    AddWorkspace();
+                    return 0;
+                }
+            }
+            break;
         case WM_TIMER:
+            if (w == kDragHoldTimer) {
+                if (dragPending_) dragging_ = true;
+                KillTimer(hwnd_, kDragHoldTimer);
+                return 0;
+            }
+            if (w == kSearchAnimTimer) {
+                float target = searchOpen_ ? 1.0f : 0.0f;
+                if (searchOpen_) {
+                    searchAnim_ += 0.025f + searchAnim_ * 0.10f;
+                    if (searchAnim_ > 1.0f) searchAnim_ = 1.0f;
+                } else {
+                    searchAnim_ += (0.0f - searchAnim_) * 0.24f;
+                }
+                if (fabs(searchAnim_ - target) < 0.01f) {
+                    searchAnim_ = target;
+                    if (!searchOpen_ && searchEdit_) ShowWindow(searchEdit_, SW_HIDE);
+                    KillTimer(hwnd_, kSearchAnimTimer);
+                }
+                LayoutSearchEdit();
+                InvalidateRect(sidebar_, nullptr, FALSE);
+                return 0;
+            }
             if (w == kSidebarCollapseTimer) {
                 EnsureWsAnim();
                 bool active = false;
@@ -4643,7 +5170,10 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 return 0;
             }
             if (w == kSidebarHoverTimer) {
-                float target = (hoverWsIndex_ >= 0 || hoverSessIndex_ >= 0) ? 1.0f : 0.0f;
+                float target =
+                    (hoverWsIndex_ >= 0 || hoverSessIndex_ >= 0 || hoverSideIcon_ >= 0)
+                        ? 1.0f
+                        : 0.0f;
                 sidebarHoverT_ += (target - sidebarHoverT_) * 0.28f;
                 if (fabs(sidebarHoverT_ - target) < 0.01f) {
                     sidebarHoverT_ = target;

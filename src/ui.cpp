@@ -926,6 +926,7 @@ public:
         if (iconSearchHover_) DeleteObject(iconSearchHover_);
         if (iconViewHover_) DeleteObject(iconViewHover_);
         if (iconAddHover_) DeleteObject(iconAddHover_);
+        if (eggImage_) DeleteObject(eggImage_);
         if (copyTip_) DestroyWindow(copyTip_);
     }
 
@@ -1039,6 +1040,9 @@ private:
     static LRESULT CALLBACK SearchSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
                                            DWORD_PTR ref);
     void OnChatMainClick(int x, int y);
+    void RegisterBigLogoClick();
+    void ActivateEasterEgg();
+    void PaintEasterEgg(HDC dc, const RECT& rc);
     void ShowWorkspaceMenu(HWND owner, RECT anchor);
     void ShowModeMenu(HWND owner, RECT anchor);
     void ShowPermMenu(HWND owner, RECT anchor);
@@ -1158,6 +1162,11 @@ private:
     HBITMAP iconSearchHover_ = nullptr;
     HBITMAP iconViewHover_ = nullptr;
     HBITMAP iconAddHover_ = nullptr;
+    HBITMAP eggImage_ = nullptr;
+    bool easterEgg_ = false;
+    int eggClicks_ = 0;
+    ULONGLONG eggLast_ = 0;
+    RECT mainLogoHit_{};
     HWND copyTip_ = nullptr;
     int hoverCopyIndex_ = -1;
     float hoverCopyT_ = 0.0f;
@@ -1566,6 +1575,7 @@ void App::BuildChatUi() {
                                         LR_DEFAULTCOLOR);
     iconAddHover_ = (HBITMAP)LoadImageW(hInst_, L"SIDEBAR_ADD_HOVER", IMAGE_BITMAP, 0, 0,
                                        LR_DEFAULTCOLOR);
+    eggImage_ = (HBITMAP)LoadImageW(hInst_, L"EASTEREGG", IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
 
     WNDCLASSEXW tipClass{};
     tipClass.cbSize = sizeof(tipClass);
@@ -2339,7 +2349,9 @@ void App::PaintChatMain(HDC dc, const RECT& rc) {
         int maxLy = std::max<int>(S(80), inputRect_.top - lh - S(24));
         ly += (maxLy - ly) * 2 / 3;
         ly = std::max<int>(S(20), ly - S(32) - S(100));
-        DrawBitmapFit(dc, logoMain_, (w - lw) / 2, ly, lw, lh);
+        int lx = (w - lw) / 2;
+        DrawBitmapFit(dc, logoMain_, lx, ly, lw, lh);
+        mainLogoHit_ = RECT{lx, ly, lx + lw, ly + lh};
 
         SYSTEMTIME st{};
         GetLocalTime(&st);
@@ -2812,6 +2824,14 @@ void App::PaintChatView(HDC dc, const RECT& rc) {
 
 void App::OnChatViewClick(int x, int y) {
     POINT p{x, y};
+    if (chatEmpty_) {
+        POINT q = p;
+        MapWindowPoints(chatView_, main_, &q, 1);
+        if (PtInRect(&mainLogoHit_, q)) {
+            RegisterBigLogoClick();
+            return;
+        }
+    }
     for (const auto& item : chatItems_) {
         if (!item.user) continue;
         RECT cp = item.copy;
@@ -3340,8 +3360,62 @@ void App::OnSidebarRightClick(int x, int y) {
     }
 }
 
+void App::RegisterBigLogoClick() {
+    if (!chatEmpty_ || easterEgg_) return;
+    ULONGLONG now = GetTickCount64();
+    if (eggLast_ == 0 || now - eggLast_ > 1000) eggClicks_ = 0;
+    eggLast_ = now;
+    if (++eggClicks_ >= 10) ActivateEasterEgg();
+}
+
+void App::PaintEasterEgg(HDC dc, const RECT& rc) {
+    Fill(dc, rc, RGB(255, 255, 255));
+    if (!eggImage_) return;
+    BITMAP bm{};
+    if (!GetObjectW(eggImage_, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight <= 0) return;
+    HDC mem = CreateCompatibleDC(dc);
+    if (!mem) return;
+    HGDIOBJ old = SelectObject(mem, eggImage_);
+    double sx = (double)rc.right / bm.bmWidth;
+    double sy = (double)rc.bottom / bm.bmHeight;
+    double s = std::max(sx, sy);
+    int dw = (int)std::lround(bm.bmWidth * s);
+    int dh = (int)std::lround(bm.bmHeight * s);
+    int dx = (rc.right - dw) / 2;
+    int dy = (rc.bottom - dh) / 2;
+    SetStretchBltMode(dc, HALFTONE);
+    StretchBlt(dc, dx, dy, dw, dh, mem, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+}
+
+void App::ActivateEasterEgg() {
+    if (easterEgg_) return;
+    easterEgg_ = true;
+    if (copyTip_) ShowWindow(copyTip_, SW_HIDE);
+    LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+    style &= ~(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
+               WS_BORDER | WS_DLGFRAME);
+    SetWindowLongPtrW(hwnd_, GWL_STYLE, style);
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    EnumChildWindows(
+        hwnd_,
+        [](HWND h, LPARAM) -> BOOL {
+            ShowWindow(h, SW_HIDE);
+            return TRUE;
+        },
+        0);
+    InvalidateRect(hwnd_, nullptr, TRUE);
+    UpdateWindow(hwnd_);
+}
+
 void App::OnChatMainClick(int x, int y) {
     POINT p{x, y};
+    if (!easterEgg_ && chatEmpty_ && PtInRect(&mainLogoHit_, p)) {
+        RegisterBigLogoClick();
+        return;
+    }
     if (PtInRect(&cmSend_, p)) {
         OnSend();
         return;
@@ -5182,7 +5256,25 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_CREATE:
             BuildUi();
             return 0;
+        case WM_ERASEBKGND:
+            if (easterEgg_) return 1;
+            break;
+        case WM_PAINT:
+            if (easterEgg_) {
+                PAINTSTRUCT ps{};
+                HDC dc = BeginPaint(h, &ps);
+                RECT rc{};
+                GetClientRect(h, &rc);
+                PaintEasterEgg(dc, rc);
+                EndPaint(h, &ps);
+                return 0;
+            }
+            break;
         case WM_SIZE: {
+            if (easterEgg_) {
+                InvalidateRect(h, nullptr, TRUE);
+                return 0;
+            }
             bool maximized = (w == SIZE_MAXIMIZED);
             bool transition = (maximized != lastMaximized_);
             lastMaximized_ = maximized;

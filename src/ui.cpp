@@ -2045,7 +2045,7 @@ void App::ScrollSidebar(int delta) {
     sidebarScroll_ -= (delta / 120) * S(42);
     if (sidebarScroll_ < 0) sidebarScroll_ = 0;
     if (sidebarScroll_ > sidebarMaxScroll_) sidebarScroll_ = sidebarMaxScroll_;
-    InvalidateRect(sidebar_, nullptr, TRUE);
+    InvalidateRect(sidebar_, nullptr, FALSE);
 }
 
 std::wstring App::RelTime(int64_t ts) const {
@@ -2103,16 +2103,15 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
 
     auto drawSideIcon = [&](const RECT& r, HBITMAP bmp, int index, int iw, int ih) {
         if (!bmp) return;
-        if (hoverSideIcon_ == index && sidebarHoverT_ > 0.01f) {
-            int t = (int)(sidebarHoverT_ * 255.0f);
-            RECT hr = r;
-            InflateRect(&hr, S(2), S(2));
-            FillRound(dc, hr, S(6),
-                      RGB(255 - (255 - 0xf2) * t / 255, 255 - (255 - 0xf3) * t / 255,
-                          255 - (255 - 0xf4) * t / 255));
-        }
         int dx = r.left + (r.right - r.left - iw) / 2;
         int dy = r.top + (r.bottom - r.top - ih) / 2;
+        if (hoverSideIcon_ == index && sidebarHoverT_ > 0.01f) {
+            int t = (int)(sidebarHoverT_ * 255.0f);
+            RECT hr{dx - S(2), dy - S(2), dx + iw + S(2), dy + ih + S(2)};
+            FillRound(dc, hr, S(5),
+                      RGB(255 - (255 - 0xec) * t / 255, 255 - (255 - 0xee) * t / 255,
+                          255 - (255 - 0xf2) * t / 255));
+        }
         DrawBitmapTransparent(dc, bmp, dx, dy, iw, ih);
     };
 
@@ -2122,9 +2121,9 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
         FillRound(dc, pill, S(16), kCard);
         StrokeRound(dc, pill, S(16), RGB(0xe3, 0xe6, 0xeb));
         if (iconSearch_) {
-            DrawBitmapTransparent(dc, iconSearch_, pill.left + S(9),
-                                  pill.top + (pill.bottom - pill.top - S(18)) / 2, S(22),
-                                  S(18));
+            DrawBitmapTransparent(dc, iconSearch_, pill.left + S(13),
+                                  pill.top + (pill.bottom - pill.top - S(11)) / 2, S(12),
+                                  S(11));
         }
         if (pill.right - pill.left > S(80)) {
             TextLine(dc, L"×", sbSearchClose_, f11b_, kMuted,
@@ -2132,9 +2131,9 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
         }
     } else {
         TextLine(dc, L"工作区", RECT{S(18), S(178), w - S(112), S(200)}, f9b_, kMuted);
-        drawSideIcon(sbSearch_, iconSearch_, 0, S(23), S(22));
-        drawSideIcon(sbSort_, iconView_, 1, S(22), S(18));
-        drawSideIcon(sbAdd_, iconAdd_, 2, S(24), S(22));
+        drawSideIcon(sbSearch_, iconSearch_, 0, S(12), S(11));
+        drawSideIcon(sbSort_, iconView_, 1, S(11), S(9));
+        drawSideIcon(sbAdd_, iconAdd_, 2, S(12), S(11));
     }
 
     EnsureWsAnim();
@@ -2201,7 +2200,9 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
             for (HistorySession* s : ordered) {
                 bool hoverSess = ((int)sessIndex == hoverSessIndex_);
                 RECT rr{S(26), drawY, w - S(12), drawY + S(25)};
-                if (s->id == currentSessionId_) {
+                if (dragging_ && s->id == dragId_) {
+                    FillRound(dc, rr, S(7), RGB(0xe6, 0xee, 0xfc));
+                } else if (s->id == currentSessionId_) {
                     FillRound(dc, rr, S(7), RGB(0xed, 0xf0, 0xf5));
                 } else if (hoverSess && sidebarHoverT_ > 0.01f) {
                     int t = (int)(sidebarHoverT_ * 255.0f);
@@ -2845,7 +2846,7 @@ void App::UpdateSidebarTip(int icon) {
     if (!copyTip_) return;
     if (icon == 0) {
         tipText_ = L"搜索 Ctrl + K";
-        int tipW = TextWidth(f9_, tipText_) + S(20), tipH = S(20);
+        int tipW = TextWidth(f9_, tipText_) + S(27), tipH = S(27);
         RECT r = sbSearch_;
         POINT pt{r.left + (r.right - r.left) / 2 - tipW / 2, r.bottom + S(4)};
         ClientToScreen(sidebar_, &pt);
@@ -2856,7 +2857,7 @@ void App::UpdateSidebarTip(int icon) {
         InvalidateRect(copyTip_, nullptr, TRUE);
     } else if (icon == 2) {
         tipText_ = L"添加工作区 Ctrl + O";
-        int tipW = TextWidth(f9_, tipText_) + S(20), tipH = S(20);
+        int tipW = TextWidth(f9_, tipText_) + S(27), tipH = S(27);
         RECT r = sbAdd_;
         POINT pt{r.left + (r.right - r.left) / 2 - tipW / 2, r.bottom + S(4)};
         ClientToScreen(sidebar_, &pt);
@@ -3033,8 +3034,9 @@ void App::BeginSessionDrag(int x, int y) {
             dragWs_ = hit.wsIndex;
             dragId_ = hit.id;
             dragStart_ = p;
-            SetTimer(hwnd_, kDragHoldTimer, 260, nullptr);
+            SetTimer(hwnd_, kDragHoldTimer, 180, nullptr);
             SetCapture(sidebar_);
+            SetCursor(LoadCursor(nullptr, IDC_SIZENS));
             return;
         }
     }
@@ -3051,6 +3053,12 @@ void App::UpdateSessionDrag(int x, int y) {
         return;
     }
     if (!dragging_ || dragWs_ < 0 || dragWs_ >= (int)workspaces_.size()) return;
+    RECT cr{};
+    GetClientRect(sidebar_, &cr);
+    if (y < S(80))
+        ScrollSidebar(120);
+    else if (y > cr.bottom - S(80))
+        ScrollSidebar(-120);
     POINT p{x, y};
     for (const auto& hit : sbSess_) {
         if ((int)hit.wsIndex != dragWs_ || !PtInRect(&hit.rc, p)) continue;
@@ -3077,6 +3085,7 @@ void App::EndSessionDrag(bool cancel) {
     dragWs_ = -1;
     dragId_.clear();
     ReleaseCapture();
+    SetCursor(LoadCursor(nullptr, IDC_ARROW));
     if (wasDragging && !cancel) InvalidateRect(sidebar_, nullptr, FALSE);
 }
 
@@ -3096,7 +3105,7 @@ void App::OnSidebarMouseMove(int x, int y) {
             hoverSideIcon_ = icon;
             hoverWsIndex_ = -1;
             hoverSessIndex_ = -1;
-            sidebarHoverT_ = 0.0f;
+            sidebarHoverT_ = 0.7f;
             SetTimer(hwnd_, kSidebarHoverTimer, 15, nullptr);
         }
         UpdateSidebarTip(icon);

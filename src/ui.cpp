@@ -10,6 +10,7 @@
 #include <richedit.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <wincodec.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -623,6 +624,70 @@ void DrawBitmapTransparent(HDC dc, HBITMAP bmp, int x, int y, int w, int h) {
     TransparentBlt(dc, x, y, w, h, mem, 0, 0, bm.bmWidth, bm.bmHeight, RGB(255, 255, 255));
     SelectObject(mem, old);
     DeleteDC(mem);
+}
+
+bool LoadJpegResource(HINSTANCE inst, const wchar_t* name, HBITMAP* out) {
+    if (!out) return false;
+    HRSRC res = FindResourceW(inst, name, RT_RCDATA);
+    if (!res) return false;
+    DWORD size = SizeofResource(inst, res);
+    HGLOBAL loaded = LoadResource(inst, res);
+    if (!loaded || !size) return false;
+    void* data = LockResource(loaded);
+    if (!data) return false;
+
+    IWICImagingFactory* factory = nullptr;
+    IWICStream* stream = nullptr;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* converter = nullptr;
+    HBITMAP result = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr)) hr = factory->CreateStream(&stream);
+    if (SUCCEEDED(hr)) hr = stream->InitializeFromMemory((BYTE*)data, size);
+    if (SUCCEEDED(hr))
+        hr = factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand,
+                                              &decoder);
+    if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
+    if (SUCCEEDED(hr)) hr = factory->CreateFormatConverter(&converter);
+    if (SUCCEEDED(hr))
+        hr = converter->Initialize(frame, GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone,
+                                   nullptr, 0, WICBitmapPaletteTypeCustom);
+    if (SUCCEEDED(hr)) {
+        UINT w = 0, h = 0;
+        hr = converter->GetSize(&w, &h);
+        if (SUCCEEDED(hr) && w > 0 && h > 0) {
+            int stride = ((int)w * 3 + 3) & ~3;
+            BITMAPINFO bi{};
+            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bi.bmiHeader.biWidth = (LONG)w;
+            bi.bmiHeader.biHeight = -(LONG)h;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 24;
+            bi.bmiHeader.biCompression = BI_RGB;
+            void* bits = nullptr;
+            result = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (result && bits) {
+                hr = converter->CopyPixels(nullptr, (UINT)stride, (UINT)(stride * h),
+                                           (BYTE*)bits);
+                if (FAILED(hr)) {
+                    DeleteObject(result);
+                    result = nullptr;
+                }
+            } else {
+                if (result) DeleteObject(result);
+                result = nullptr;
+            }
+        }
+    }
+    if (converter) converter->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    if (stream) stream->Release();
+    if (factory) factory->Release();
+    *out = result;
+    return result != nullptr;
 }
 
 // 4x 超采样绘制发送按钮，避免 GDI 圆/箭头的锯齿。
@@ -1575,7 +1640,7 @@ void App::BuildChatUi() {
                                         LR_DEFAULTCOLOR);
     iconAddHover_ = (HBITMAP)LoadImageW(hInst_, L"SIDEBAR_ADD_HOVER", IMAGE_BITMAP, 0, 0,
                                        LR_DEFAULTCOLOR);
-    eggImage_ = (HBITMAP)LoadImageW(hInst_, L"EASTEREGG", IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
+    LoadJpegResource(hInst_, L"EASTEREGG", &eggImage_);
 
     WNDCLASSEXW tipClass{};
     tipClass.cbSize = sizeof(tipClass);

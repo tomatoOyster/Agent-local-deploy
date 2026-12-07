@@ -37,7 +37,7 @@ try {
 
   & $gxx @flags @srcs bin\app.res `
     -static -static-libgcc -static-libstdc++ `
-    -lwinhttp -lcomctl32 -lshell32 -ladvapi32 -lws2_32 -lgdi32 -luser32 -lole32 -lmsimg32 -luuid `
+    -lwinhttp -lcomctl32 -lshell32 -ladvapi32 -lws2_32 -lgdi32 -luser32 -lole32 -lmsimg32 -lwindowscodecs -luuid `
     -o bin\AgentLocalDeploy.exe
   if ($LASTEXITCODE -ne 0) { throw '链接失败' }
 } finally {

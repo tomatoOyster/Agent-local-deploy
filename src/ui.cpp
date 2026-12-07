@@ -41,6 +41,7 @@ const UINT_PTR kSidebarHoverTimer = 4;
 const UINT_PTR kSidebarCollapseTimer = 5;
 const UINT_PTR kSearchAnimTimer = 6;
 const UINT_PTR kDragHoldTimer = 7;
+const UINT_PTR kMenuHoverTimer = 8;
 
 
 const wchar_t* kFontFace = L"Microsoft YaHei UI";
@@ -1169,6 +1170,8 @@ private:
     RECT sbSearchClose_{};
     RECT sbSearchInput_{};
     bool viewMenuOpen_ = false;
+    int hoverMenu_ = -1;
+    float menuHoverT_ = 0.0f;
     int groupMode_ = 0;  // 0 工作区, 1 工作区树, 2 单列表
     int sortMode_ = 1;   // 0 手动, 1 最近更新
     RECT mvWs_{}, mvTree_{}, mvFlat_{}, mvManual_{}, mvRecent_{}, mvRect_{};
@@ -2107,10 +2110,10 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
         int dy = r.top + (r.bottom - r.top - ih) / 2;
         if (hoverSideIcon_ == index && sidebarHoverT_ > 0.01f) {
             int t = (int)(sidebarHoverT_ * 255.0f);
-            RECT hr{dx - S(2), dy - S(2), dx + iw + S(2), dy + ih + S(2)};
-            FillRound(dc, hr, S(5),
-                      RGB(255 - (255 - 0xec) * t / 255, 255 - (255 - 0xee) * t / 255,
-                          255 - (255 - 0xf2) * t / 255));
+            RECT hr{dx - S(4), dy - S(4), dx + iw + S(4), dy + ih + S(4)};
+            FillRound(dc, hr, S(7),
+                      RGB(255 - (255 - 0xe2) * t / 255, 255 - (255 - 0xe6) * t / 255,
+                          255 - (255 - 0xec) * t / 255));
         }
         DrawBitmapTransparent(dc, bmp, dx, dy, iw, ih);
     };
@@ -2262,9 +2265,16 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
             TextLine(dc, text, RECT{mx + pad, yy, mx + mw - pad, yy + headerH}, f9_, kMuted);
             yy += headerH;
         };
-        auto option = [&](const wchar_t* text, bool checked, RECT& out) {
+        auto option = [&](int idx, const wchar_t* text, bool checked, RECT& out) {
             out = RECT{mx + S(4), yy, mx + mw - S(4), yy + rowH};
-            if (checked) FillRound(dc, out, S(8), RGB(0xf2, 0xf3, 0xf4));
+            if (idx == hoverMenu_ && menuHoverT_ > 0.01f) {
+                int t = (int)(menuHoverT_ * 255.0f);
+                FillRound(dc, out, S(8),
+                          RGB(255 - (255 - 0xe6) * t / 255, 255 - (255 - 0xea) * t / 255,
+                              255 - (255 - 0xf1) * t / 255));
+            } else if (checked) {
+                FillRound(dc, out, S(8), RGB(0xf2, 0xf3, 0xf4));
+            }
             TextLine(dc, text, RECT{out.left + S(12), yy, out.right - S(28), yy + rowH}, f10_,
                      kBody, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             if (checked)
@@ -2273,14 +2283,14 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
             yy += rowH;
         };
         header(L"分组方式");
-        option(L"按工作区", groupMode_ == 0, mvWs_);
-        option(L"按工作区树", groupMode_ == 1, mvTree_);
-        option(L"单列表", groupMode_ == 2, mvFlat_);
+        option(0, L"按工作区", groupMode_ == 0, mvWs_);
+        option(1, L"按工作区树", groupMode_ == 1, mvTree_);
+        option(2, L"单列表", groupMode_ == 2, mvFlat_);
         Fill(dc, RECT{mx + pad, yy + S(2), mx + mw - pad, yy + S(3)}, RGB(0xe8, 0xea, 0xee));
         yy += S(10);
         header(L"排序方式");
-        option(L"手动排序", sortMode_ == 0, mvManual_);
-        option(L"最近更新", sortMode_ == 1, mvRecent_);
+        option(3, L"手动排序", sortMode_ == 0, mvManual_);
+        option(4, L"最近更新", sortMode_ == 1, mvRecent_);
     }
 }
 
@@ -3091,6 +3101,21 @@ void App::EndSessionDrag(bool cancel) {
 
 void App::OnSidebarMouseMove(int x, int y) {
     POINT p{x, y};
+    if (viewMenuOpen_) {
+        int opt = -1;
+        if (PtInRect(&mvWs_, p)) opt = 0;
+        else if (PtInRect(&mvTree_, p)) opt = 1;
+        else if (PtInRect(&mvFlat_, p)) opt = 2;
+        else if (PtInRect(&mvManual_, p)) opt = 3;
+        else if (PtInRect(&mvRecent_, p)) opt = 4;
+        if (opt != hoverMenu_) {
+            hoverMenu_ = opt;
+            menuHoverT_ = 0.0f;
+            SetTimer(hwnd_, kMenuHoverTimer, 15, nullptr);
+            InvalidateRect(sidebar_, nullptr, FALSE);
+        }
+        return;
+    }
     if (searchOpen_) {
         HideSidebarTip();
         hoverSideIcon_ = -1;
@@ -3165,6 +3190,8 @@ void App::OnSidebarClick(int x, int y) {
         }
         if (changed || !PtInRect(&mvRect_, p)) {
             viewMenuOpen_ = false;
+            hoverMenu_ = -1;
+            menuHoverT_ = 0.0f;
             sidebarScroll_ = 0;
             InvalidateRect(sidebar_, nullptr, FALSE);
         }
@@ -3185,6 +3212,8 @@ void App::OnSidebarClick(int x, int y) {
     }
     if (PtInRect(&sbSort_, p)) {
         viewMenuOpen_ = !viewMenuOpen_;
+        hoverMenu_ = -1;
+        menuHoverT_ = 0.0f;
         InvalidateRect(sidebar_, nullptr, FALSE);
         return;
     }
@@ -3485,6 +3514,8 @@ LRESULT CALLBACK App::SidebarProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             app->hoverWsIndex_ = -1;
             app->hoverSessIndex_ = -1;
             app->hoverSideIcon_ = -1;
+            app->hoverMenu_ = -1;
+            SetTimer(app->hwnd_, kMenuHoverTimer, 15, nullptr);
             app->HideSidebarTip();
             SetTimer(app->hwnd_, kSidebarHoverTimer, 15, nullptr);
             InvalidateRect(h, nullptr, FALSE);
@@ -5141,6 +5172,16 @@ LRESULT App::WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             break;
         case WM_TIMER:
+            if (w == kMenuHoverTimer) {
+                float target = (hoverMenu_ >= 0) ? 1.0f : 0.0f;
+                menuHoverT_ += (target - menuHoverT_) * 0.28f;
+                if (fabs(menuHoverT_ - target) < 0.01f) {
+                    menuHoverT_ = target;
+                    KillTimer(hwnd_, kMenuHoverTimer);
+                }
+                InvalidateRect(sidebar_, nullptr, FALSE);
+                return 0;
+            }
             if (w == kDragHoldTimer) {
                 if (dragPending_) dragging_ = true;
                 KillTimer(hwnd_, kDragHoldTimer);

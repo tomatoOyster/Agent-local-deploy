@@ -923,6 +923,9 @@ public:
         if (iconSearch_) DeleteObject(iconSearch_);
         if (iconView_) DeleteObject(iconView_);
         if (iconAdd_) DeleteObject(iconAdd_);
+        if (iconSearchHover_) DeleteObject(iconSearchHover_);
+        if (iconViewHover_) DeleteObject(iconViewHover_);
+        if (iconAddHover_) DeleteObject(iconAddHover_);
         if (copyTip_) DestroyWindow(copyTip_);
     }
 
@@ -1152,6 +1155,9 @@ private:
     HBITMAP iconSearch_ = nullptr;
     HBITMAP iconView_ = nullptr;
     HBITMAP iconAdd_ = nullptr;
+    HBITMAP iconSearchHover_ = nullptr;
+    HBITMAP iconViewHover_ = nullptr;
+    HBITMAP iconAddHover_ = nullptr;
     HWND copyTip_ = nullptr;
     int hoverCopyIndex_ = -1;
     float hoverCopyT_ = 0.0f;
@@ -1554,6 +1560,12 @@ void App::BuildChatUi() {
                                    LR_DEFAULTCOLOR);
     iconAdd_ = (HBITMAP)LoadImageW(hInst_, L"SIDEBAR_ADD", IMAGE_BITMAP, 0, 0,
                                   LR_DEFAULTCOLOR);
+    iconSearchHover_ = (HBITMAP)LoadImageW(hInst_, L"SIDEBAR_SEARCH_HOVER", IMAGE_BITMAP, 0, 0,
+                                          LR_DEFAULTCOLOR);
+    iconViewHover_ = (HBITMAP)LoadImageW(hInst_, L"SIDEBAR_VIEW_HOVER", IMAGE_BITMAP, 0, 0,
+                                        LR_DEFAULTCOLOR);
+    iconAddHover_ = (HBITMAP)LoadImageW(hInst_, L"SIDEBAR_ADD_HOVER", IMAGE_BITMAP, 0, 0,
+                                       LR_DEFAULTCOLOR);
 
     WNDCLASSEXW tipClass{};
     tipClass.cbSize = sizeof(tipClass);
@@ -2108,12 +2120,35 @@ void App::PaintSidebar(HDC dc, const RECT& rc) {
         if (!bmp) return;
         int dx = r.left + (r.right - r.left - iw) / 2;
         int dy = r.top + (r.bottom - r.top - ih) / 2;
-        if (hoverSideIcon_ == index && sidebarHoverT_ > 0.01f) {
-            int t = (int)(sidebarHoverT_ * 255.0f);
-            RECT hr{dx - S(4), dy - S(4), dx + iw + S(4), dy + ih + S(4)};
-            FillRound(dc, hr, S(7),
-                      RGB(255 - (255 - 0xe2) * t / 255, 255 - (255 - 0xe6) * t / 255,
-                          255 - (255 - 0xec) * t / 255));
+        if (hoverSideIcon_ == index) {
+            HBITMAP hover = nullptr;
+            int bl = 0, bt = 0, br = 0, bb = 0;
+            if (index == 0) {
+                hover = iconSearchHover_;
+                bl = 10; bt = 12; br = 28; bb = 30;
+            } else if (index == 1) {
+                hover = iconViewHover_;
+                bl = 11; bt = 14; br = 29; bb = 28;
+            } else {
+                hover = iconAddHover_;
+                bl = 10; bt = 12; br = 30; bb = 30;
+            }
+            if (hover) {
+                BITMAP bm{};
+                if (GetObjectW(hover, sizeof(bm), &bm)) {
+                    float s = std::min((float)iw / (br - bl), (float)ih / (bb - bt));
+                    int dw = (int)std::lround(bm.bmWidth * s);
+                    int dh = (int)std::lround(bm.bmHeight * s);
+                    float innerCx = (bl + br) * 0.5f;
+                    float innerCy = (bt + bb) * 0.5f;
+                    int cx = r.left + (r.right - r.left) / 2;
+                    int cy = r.top + (r.bottom - r.top) / 2;
+                    int x = cx - (int)std::lround(innerCx * s);
+                    int y = cy - (int)std::lround(innerCy * s);
+                    DrawBitmapTransparent(dc, hover, x, y, dw, dh);
+                    return;
+                }
+            }
         }
         DrawBitmapTransparent(dc, bmp, dx, dy, iw, ih);
     };

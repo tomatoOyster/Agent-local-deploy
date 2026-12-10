@@ -1,6 +1,7 @@
 // ui.cpp - Win32 界面（对应新版 Python 卡片式 UI）
 #include "ui.h"
 
+#include "agent.h"
 #include "config.h"
 #include "deploy.h"
 #include "history.h"
@@ -1111,6 +1112,9 @@ private:
     void ShowWorkspaceMenu(HWND owner, RECT anchor);
     void ShowModeMenu(HWND owner, RECT anchor);
     void ShowPermMenu(HWND owner, RECT anchor);
+    void AgentWorker(std::wstring model, std::vector<std::pair<std::string, std::string>> msgs,
+                     std::wstring workspace, std::wstring permission);
+    void AgentStatus(const std::wstring& text);
     void ShowModelMenu(HWND owner, RECT anchor);
     void UpdateChatEmpty();
     void ScrollSidebar(int delta);
@@ -1198,7 +1202,7 @@ private:
     int sidebarScroll_ = 0;
     int sidebarMaxScroll_ = 0;
     std::wstring mode_ = L"标准模式";
-    std::wstring permission_ = L"完全权限";
+    std::wstring permission_ = L"仅查看";
     RECT inputRect_{};
     RECT sbNew_{}, sbAutomation_{}, sbAdd_{}, sbSearch_{}, sbSort_{}, sbDeploy_{}, sbLogo_{};
     RECT cmWorkspace_{}, cmMode_{}, cmPerm_{}, cmModel_{}, cmSend_{}, cmHelp_{}, cmPanel_{};
@@ -3549,6 +3553,8 @@ void App::ShowModeMenu(HWND owner, RECT anchor) {
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING | (mode_ == L"标准模式" ? MF_CHECKED : 0), 7100, L"标准模式");
     AppendMenuW(menu, MF_STRING | (mode_ == L"深度思考" ? MF_CHECKED : 0), 7101, L"深度思考");
+    AppendMenuW(menu, MF_STRING | (mode_ == L"Agent 模式" ? MF_CHECKED : 0), 7102,
+                L"Agent 模式（只读）");
     POINT pt{anchor.left, anchor.bottom};
     ClientToScreen(owner, &pt);
     int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0,
@@ -3556,13 +3562,17 @@ void App::ShowModeMenu(HWND owner, RECT anchor) {
     DestroyMenu(menu);
     if (cmd == 7100) mode_ = L"标准模式";
     if (cmd == 7101) mode_ = L"深度思考";
+    if (cmd == 7102) mode_ = L"Agent 模式";
     InvalidateRect(main_, nullptr, TRUE);
 }
 
 void App::ShowPermMenu(HWND owner, RECT anchor) {
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING | (permission_ == L"完全权限" ? MF_CHECKED : 0), 7200, L"完全权限");
     AppendMenuW(menu, MF_STRING | (permission_ == L"仅查看" ? MF_CHECKED : 0), 7201, L"仅查看");
+    AppendMenuW(menu, MF_STRING | (permission_ == L"工作区内修改" ? MF_CHECKED : 0), 7202,
+                L"工作区内修改");
+    AppendMenuW(menu, MF_STRING | (permission_ == L"完全权限" ? MF_CHECKED : 0), 7200,
+                L"完全权限");
     POINT pt{anchor.left, anchor.bottom};
     ClientToScreen(owner, &pt);
     int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0,
@@ -3570,6 +3580,7 @@ void App::ShowPermMenu(HWND owner, RECT anchor) {
     DestroyMenu(menu);
     if (cmd == 7200) permission_ = L"完全权限";
     if (cmd == 7201) permission_ = L"仅查看";
+    if (cmd == 7202) permission_ = L"工作区内修改";
     InvalidateRect(main_, nullptr, TRUE);
 }
 
@@ -4434,6 +4445,10 @@ void App::OnSend() {
         ChatError(L"\n[提示] 请先在左侧添加一个工作区目录。\n\n");
         return;
     }
+    if (mode_ == L"Agent 模式" && currentWorkspacePath_.empty()) {
+        ChatError(L"\n[提示] Agent 模式需要先选择工作区。\n\n");
+        return;
+    }
 
     inputPlaceholder_ = true;
     SetWindowTextW(input_, L"");
@@ -4474,7 +4489,113 @@ void App::OnSend() {
 
     auto msgs = messages_;
     bool showThink = showThinking_;
-    std::thread([this, model, msgs, showThink] { ChatWorker(model, msgs, showThink); }).detach();
+    std::wstring modeNow = mode_;
+    std::wstring permissionNow = permission_;
+    std::wstring workspaceNow = currentWorkspacePath_;
+    if (modeNow == L"Agent 模式") {
+        std::thread([this, model, msgs, workspaceNow, permissionNow] {
+            AgentWorker(model, msgs, workspaceNow, permissionNow);
+        }).detach();
+    } else {
+        std::thread([this, model, msgs, showThink] { ChatWorker(model, msgs, showThink); })
+            .detach();
+    }
+}
+
+void App::AgentStatus(const std::wstring& text) {
+    Post([this, text] { SetStatus(text); });
+}
+
+void App::AgentWorker(std::wstring model, std::vector<std::pair<std::string, std::string>> msgs,
+                      std::wstring workspace, std::wstring permission) {
+    std::vector<std::pair<std::string, std::string>> conv;
+    conv.emplace_back("system", W2U8(Agent::SystemPrompt(fs::path(workspace), permission)));
+    for (const auto& m : msgs) conv.push_back(m);
+
+    std::wstring err;
+    std::wstring finalReply;
+    std::wstring trace;
+    bool aborted = false;
+    Ollama::ChatStats lastStats;
+    auto tStart = std::chrono::steady_clock::now();
+    const int maxSteps = 8;
+
+    for (int step = 1; step <= maxSteps; ++step) {
+        if (chatStop_) {
+            aborted = true;
+            break;
+        }
+        AgentStatus(Format(L"Agent 第 %d/%d 步：思考中…", step, maxSteps));
+        std::string acc;
+        bool stepAborted = false;
+        std::wstring stepErr;
+        try {
+            Ollama::ChatStream(
+                model, conv, false,
+                [&](const std::string& c) {
+                    if (!c.empty()) acc += c;
+                },
+                nullptr, chatStop_, &lastStats, &stepErr, &stepAborted);
+        } catch (AppError& e) {
+            stepErr = e.msg;
+        } catch (const std::exception& e) {
+            stepErr = U82W(e.what());
+        }
+        if (!stepErr.empty()) {
+            err = stepErr;
+            break;
+        }
+        if (stepAborted || chatStop_) {
+            aborted = true;
+            break;
+        }
+
+        std::wstring reply = Trim(U82W(acc));
+        if (reply.empty()) {
+            err = L"Agent 没有返回内容";
+            break;
+        }
+
+        Agent::ToolCall call;
+        std::wstring parseErr;
+        if (Agent::ParseToolCall(reply, &call, &parseErr)) {
+            AgentStatus(L"Agent 正在调用工具：" + U82W(call.name) + L"…");
+            Agent::ToolResult tr = Agent::Execute(call, fs::path(workspace), permission);
+            trace += L"> Agent 调用工具：";
+            trace += U82W(call.name);
+            trace += tr.ok ? L"（成功）\n" : L"（失败）\n";
+            std::string obs = "[工具结果 " + call.name + "]\n";
+            if (!tr.ok) obs += "[失败]\n";
+            obs += tr.output;
+            if (obs.size() > 24000) obs = obs.substr(0, 24000) + "\n[工具输出已截断]\n";
+            conv.emplace_back("assistant", W2U8(reply));
+            conv.emplace_back("user", obs);
+            continue;
+        }
+
+        finalReply = reply;
+        break;
+    }
+
+    if (finalReply.empty() && err.empty() && !aborted)
+        err = L"Agent 在限定步数内没有给出最终回答";
+    if (!trace.empty() && !finalReply.empty()) finalReply = trace + L"\n" + finalReply;
+
+    double tps = 0;
+    int tokens = 0;
+    if (lastStats.evalCount > 0 && lastStats.evalDurationNs > 0) {
+        tokens = (int)lastStats.evalCount;
+        tps = (double)lastStats.evalCount * 1e9 / (double)lastStats.evalDurationNs;
+    } else if (finalReply.size() > 0) {
+        double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
+        if (secs > 0.1) {
+            tokens = (int)finalReply.size();
+            tps = tokens / secs;
+        }
+    }
+    Post([this, finalReply, err, aborted, tps, tokens] {
+        ChatFinish(finalReply, err, aborted, tps, tokens, L"");
+    });
 }
 
 void App::ChatWorker(std::wstring model, std::vector<std::pair<std::string, std::string>> msgs,
@@ -5540,8 +5661,13 @@ bool App::Create() {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = Brush(kBg);
     wc.lpszClassName = kMainClass;
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    wc.hIconSm = wc.hIcon;
+    wc.hIcon = (HICON)LoadImageW(hInst_, MAKEINTRESOURCEW(101), IMAGE_ICON, 0, 0,
+                                 LR_DEFAULTCOLOR | LR_SHARED);
+    if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIconSm = (HICON)LoadImageW(hInst_, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                   GetSystemMetrics(SM_CXSMICON),
+                                   GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+    if (!wc.hIconSm) wc.hIconSm = wc.hIcon;
     if (!RegisterClassExW(&wc)) return false;
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

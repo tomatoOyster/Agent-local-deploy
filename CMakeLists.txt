@@ -15,6 +15,7 @@ add_executable(AgentLocalDeploy
   src/history.cpp
   src/ollama.cpp
   src/agent.cpp
+  src/ui_helpers.cpp
   src/deploy.cpp
   src/ui.cpp
   res/app.rc

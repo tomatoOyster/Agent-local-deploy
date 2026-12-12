@@ -16,6 +16,10 @@ add_executable(AgentLocalDeploy
   src/ollama.cpp
   src/agent.cpp
   src/ui_helpers.cpp
+  src/ui_sidebar.cpp
+  src/ui_markdown.cpp
+  src/ui_chat.cpp
+  src/ui_deploy.cpp
   src/deploy.cpp
   src/ui.cpp
   res/app.rc

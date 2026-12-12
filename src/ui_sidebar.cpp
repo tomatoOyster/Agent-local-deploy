@@ -1,3 +1,15 @@
+#include "ui_app.h"
+#include "ui_helpers.h"
+
+#include <shellapi.h>
+#include <windowsx.h>
+#include <commctrl.h>
+
+#include <algorithm>
+#include <cmath>
+
+using namespace ui;
+
 // ---------------- EnsureWsAnim ----------------
 void App::EnsureWsAnim() {
     size_t n = workspaces_.size();
@@ -893,3 +905,4 @@ void App::RenderHistorySession(const HistorySession& s) {
     }
     UpdateChatEmpty();
 }
+

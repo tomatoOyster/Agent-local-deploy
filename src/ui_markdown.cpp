@@ -1,3 +1,11 @@
+#include "ui_app.h"
+#include "ui_helpers.h"
+
+#include <cwctype>
+#include <algorithm>
+
+using namespace ui;
+
 // ---------------- RenderInline ----------------
 void App::RenderInline(const std::wstring& text, const CharFmt& base, const ParaFmt& pf,
                        bool hasPara) {
@@ -463,3 +471,4 @@ void App::RenderMarkdown(const std::wstring& raw) {
         ApplyRich(chat_, L"\n", base, false, ParaFmt{});
     }
 }
+

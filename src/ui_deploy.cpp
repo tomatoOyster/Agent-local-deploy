@@ -1,3 +1,16 @@
+#include "ui_app.h"
+#include "ui_helpers.h"
+#include "ollama.h"
+
+#include <commctrl.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <thread>
+#include <shellapi.h>
+
+using namespace ui;
+
 // ---------------- LayoutDeployPage ----------------
 void App::LayoutDeployPage(int w, int h) {
     const int pad = S(18);
@@ -403,3 +416,4 @@ void App::OnEnvCheck() {
         RefreshModels(false);
     }).detach();
 }
+

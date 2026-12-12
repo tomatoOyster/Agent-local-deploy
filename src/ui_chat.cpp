@@ -1,3 +1,19 @@
+#include "ui_app.h"
+#include "ui_helpers.h"
+#include "agent.h"
+#include "ollama.h"
+
+#include <commctrl.h>
+#include <richedit.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <thread>
+
+using namespace ui;
+
 // ---------------- LayoutChatFull ----------------
 void App::LayoutChatFull(int w, int h) {
     int margin = S(5);
@@ -1215,3 +1231,4 @@ void App::ChatFinish(std::wstring reply, std::wstring err, bool aborted, double 
                           speed.c_str())
                        .c_str());
 }
+
